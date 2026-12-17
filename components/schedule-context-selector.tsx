@@ -1,5 +1,7 @@
 "use client";
 
+import { beginNavigation, navigationTime } from "@/components/workspace-performance";
+
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -138,6 +140,7 @@ export function ScheduleContextSelector({
     }
 
     setIsSwitching(true);
+    const tap = navigationTime();
 
     try {
       if (onBeforeNavigate && (await onBeforeNavigate(next)) === false) {
@@ -145,6 +148,7 @@ export function ScheduleContextSelector({
         return;
       }
 
+      beginNavigation("/schedule", "team", true, tap);
       window.location.assign(`${buildScheduleHref(month, next)}${extraQuery}`);
     } catch {
       // A failed guard leaves the viewer on unsaved work rather than moving on.

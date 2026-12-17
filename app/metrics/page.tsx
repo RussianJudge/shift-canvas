@@ -11,6 +11,7 @@ import {
 import { LoadingMetricsSection } from "@/components/workspace-loading";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
 import { getMetricsAssignmentHistory, getMetricsOvertimeHistory, getMetricsSnapshot } from "@/lib/data";
 import { getCurrentMonthKey } from "@/lib/scheduling";
 
@@ -131,9 +132,13 @@ export default async function MetricsPage({
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
   const month = resolveMetricsMonth(resolvedSearchParams?.month, currentMonth);
   const metricsHistoryEnd = getMonthEndDateKey(month);
-  const snapshotPromise = getMetricsSnapshot(month, session);
-  const overtimeHistoryPromise = getMetricsOvertimeHistory(metricsHistoryEnd, session);
-  const assignmentHistoryPromise = getMetricsAssignmentHistory(metricsHistoryEnd, session);
+  const snapshotPromise = measureLoader("metrics.base", session.role, () => getMetricsSnapshot(month, session));
+  const overtimeHistoryPromise = measureLoader("metrics.overtime", session.role, () =>
+    getMetricsOvertimeHistory(metricsHistoryEnd, session),
+  );
+  const assignmentHistoryPromise = measureLoader("metrics.history", session.role, () =>
+    getMetricsAssignmentHistory(metricsHistoryEnd, session),
+  );
 
   return (
     <WorkspaceShellFrame viewer={session}>

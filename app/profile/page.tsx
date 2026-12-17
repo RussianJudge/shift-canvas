@@ -4,12 +4,13 @@ import { ProfilePanel } from "@/components/profile-panel";
 import { LoadingPanelFrame, LoadingProfileCards } from "@/components/workspace-loading";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
 import { getProfileSnapshot } from "@/lib/data";
 
 export const dynamic = "force-dynamic";
 
 async function ProfileBoard({ session }: { session: Awaited<ReturnType<typeof requireAppSession>> }) {
-  const snapshot = await getProfileSnapshot(session);
+  const snapshot = await measureLoader("profile", session.role, () => getProfileSnapshot(session));
   return <ProfilePanel snapshot={snapshot} viewer={session} />;
 }
 

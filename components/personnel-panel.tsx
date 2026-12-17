@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkspaceMilestone } from "@/components/workspace-performance";
+
 import type { ChangeEvent } from "react";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
@@ -1764,6 +1766,7 @@ export function PersonnelPanel({
   return (
     <>
     <section className="panel-frame">
+      <WorkspaceMilestone count={visibleEmployees.length} />
       <div className="panel-heading panel-heading--simple">
         <h1 className="panel-title">Personnel</h1>
       </div>

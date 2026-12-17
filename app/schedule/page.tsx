@@ -12,7 +12,8 @@ import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { canManageWorkspace, requireAppSession } from "@/lib/auth";
 import { getScheduleEmployeeOrder, getSchedulePageSnapshot, getSubSchedulesSnapshot } from "@/lib/data";
 import { scopeScheduleSnapshot } from "@/lib/role-scopes";
-import { resolveScheduleContext } from "@/lib/schedule-context";
+import { measureLoader } from "@/lib/server-performance";
+import { parseScheduleContextParam, resolveScheduleContext } from "@/lib/schedule-context";
 import {
   SCHEDULE_SCOPE_COOKIE,
   resolveScheduleScope,
@@ -47,10 +48,14 @@ async function ScheduleBoard({
    * contained them, and the view would read as an empty month.
    */
   const effectiveScheduleParam = scope === "mine" ? session.scheduleId : scheduleParam;
-  const [snapshot, initialScheduleEmployeeOrderBySchedule] = await Promise.all([
-    getSchedulePageSnapshot(month, session, effectiveScheduleParam),
-    getScheduleEmployeeOrder(session),
-  ]);
+  const [snapshot, initialScheduleEmployeeOrderBySchedule] = await measureLoader(
+    scope === "mine" ? "schedule.mine" : "schedule.team",
+    session.role,
+    () => Promise.all([
+      getSchedulePageSnapshot(month, session, effectiveScheduleParam),
+      getScheduleEmployeeOrder(session),
+    ]),
+  );
 
   // The loader already scoped sub_schedules to the viewer's company, site and
   // business area, so this list is what they may reach. Workers may reach none
@@ -58,11 +63,15 @@ async function ScheduleBoard({
   // the selector on a page workers can open must not widen that.
   const canManageSubSchedules = session.role !== "worker";
   const selectableSubSchedules = canManageSubSchedules ? snapshot.subSchedules : [];
+  // Only a sub-schedule still needs authorization. Main and all-shift views
+  // must use the same selection that determined which assignments were read.
   const context = resolveScheduleContext({
-    param: effectiveScheduleParam,
+    param: parseScheduleContextParam(effectiveScheduleParam)?.kind === "sub"
+      ? effectiveScheduleParam
+      : snapshot.selectedScheduleId,
     viewer: session,
     accessibleSubScheduleIds: selectableSubSchedules.map((subSchedule) => subSchedule.id),
-    fallbackScheduleId: session.scheduleId,
+    fallbackScheduleId: snapshot.selectedScheduleId,
   });
 
   // Keyed for the same reason as the context selector: an element created here
@@ -98,7 +107,9 @@ async function ScheduleBoard({
   }
 
   if (context.kind === "sub") {
-    const subScheduleSnapshot = await getSubSchedulesSnapshot(month, session);
+    const subScheduleSnapshot = await measureLoader("schedule.sub", session.role, () =>
+      getSubSchedulesSnapshot(month, session),
+    );
 
     return (
       <SubSchedulesPanel

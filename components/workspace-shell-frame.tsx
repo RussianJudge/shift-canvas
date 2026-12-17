@@ -1,13 +1,10 @@
 import { WorkspaceShell, type AdminScopePayload } from "@/components/workspace-shell";
 import type { AppSession } from "@/lib/types";
 import { countUnreadNotificationsForViewer, getAdminScopeOptions } from "@/lib/data";
+import { measureLoader } from "@/lib/server-performance";
 
-async function loadAdminScope(viewer: AppSession): Promise<AdminScopePayload | null> {
-  if (viewer.role !== "admin") {
-    return null;
-  }
-
-  const { sites, businessAreas } = await getAdminScopeOptions(viewer);
+async function loadAdminScope(viewer: AppSession): Promise<AdminScopePayload> {
+  const { sites, businessAreas } = await measureLoader("admin-options", viewer.role, () => getAdminScopeOptions(viewer));
 
   return {
     companyName: viewer.companyName,
@@ -18,29 +15,22 @@ async function loadAdminScope(viewer: AppSession): Promise<AdminScopePayload | n
   };
 }
 
-export async function WorkspaceShellFrame({
+export function WorkspaceShellFrame({
   viewer,
   children,
 }: {
   viewer: AppSession;
   children: React.ReactNode;
 }) {
-  /**
-   * The badge count is handed over unresolved, so the sidebar and the page
-   * below it render while that query is still in flight. It used to be awaited
-   * here, outside every Suspense boundary, which meant nothing at all appeared
-   * until it came back — not even the loading skeleton built for the wait.
-   *
-   * The scope lookup is still awaited, but it only queries for admins; every
-   * other role resolves immediately without touching the database.
-   */
-  const unreadCountPromise = countUnreadNotificationsForViewer(viewer);
-  const initialAdminScope = await loadAdminScope(viewer);
+  // The viewer already contains the effective scope. Neither sidebar query
+  // needs to finish before the page and its scoped loaders can start.
+  const unreadCountPromise = measureLoader("unread-count", viewer.role, () => countUnreadNotificationsForViewer(viewer));
+  const adminScopePromise = viewer.role === "admin" ? loadAdminScope(viewer).catch(() => null) : undefined;
 
   return (
     <WorkspaceShell
       viewer={viewer}
-      initialAdminScope={initialAdminScope}
+      adminScopePromise={adminScopePromise}
       unreadCountPromise={unreadCountPromise}
     >
       {children}

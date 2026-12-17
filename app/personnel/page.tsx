@@ -4,6 +4,7 @@ import { PersonnelPanel } from "@/components/personnel-panel";
 import { LoadingPanelFrame, LoadingTable, LoadingToolbarFields } from "@/components/workspace-loading";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
 import { getEmployeeAccounts, getPersonnelSnapshot } from "@/lib/data";
 import { formatMonthLabel, getCurrentMonthKey } from "@/lib/scheduling";
 
@@ -16,10 +17,9 @@ async function PersonnelBoard({
   session: Awaited<ReturnType<typeof requireAppSession>>;
   month: string;
 }) {
-  const [snapshot, accounts] = await Promise.all([
-    getPersonnelSnapshot(month, session),
-    getEmployeeAccounts(session),
-  ]);
+  const [snapshot, accounts] = await measureLoader("personnel", session.role, () =>
+    Promise.all([getPersonnelSnapshot(month, session), getEmployeeAccounts(session)]),
+  );
   return <PersonnelPanel snapshot={snapshot} viewer={session} accounts={accounts} />;
 }
 

@@ -1,5 +1,7 @@
 "use client";
 
+import { beginNavigation, WorkspaceMilestone } from "@/components/workspace-performance";
+
 import { useEffect, useMemo, useState, useTransition } from "react";
 
 import {
@@ -686,6 +688,7 @@ export function MutualsPanel({
   }
 
   function loadMutualsMonth(nextMonth: string) {
+    beginNavigation("/mutuals", "year");
     startMonthTransition(async () => {
       setStatusMessage(`Loading ${formatYearLabel(nextMonth)} mutuals`);
 
@@ -813,6 +816,7 @@ export function MutualsPanel({
 
   return (
     <section className="panel-frame mutuals-page">
+      <WorkspaceMilestone month={viewSnapshot.month} count={viewSnapshot.postings.length} />
       <div className="panel-heading panel-heading--simple">
         <h1 className="panel-title">Mutuals</h1>
       </div>

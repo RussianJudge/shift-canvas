@@ -1,5 +1,7 @@
 "use client";
 
+import { beginNavigation, WorkspaceMilestone } from "@/components/workspace-performance";
+
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
@@ -116,6 +118,7 @@ export function PersonalScheduleView({
 
   return (
     <section className="panel-frame personal-schedule">
+      <WorkspaceMilestone month={month} count={assignments.length} />
       <header className="personal-schedule__header">
         <div>
           <h1 className="personal-schedule__title">Schedule</h1>
@@ -140,11 +143,10 @@ export function PersonalScheduleView({
               mode="month"
               value={month}
               label="Schedule month"
-              onChange={(nextMonth) =>
-                router.push(
-                  buildScheduleScopeHref({ scope: "mine", month: nextMonth, schedule: scheduleParam }),
-                )
-              }
+              onChange={(nextMonth) => {
+                beginNavigation("/schedule", "month");
+                router.push(buildScheduleScopeHref({ scope: "mine", month: nextMonth, schedule: scheduleParam }));
+              }}
             />
           </div>
 

@@ -2,6 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { offsetDate } from "@/lib/mobile-calendar";
 import { resolveMobileCrew } from "@/lib/mobile-schedule";
+import { ALL_SCHEDULES_PARAM } from "@/lib/schedule-context";
 
 import {
   formatEmployeeDisplayName,
@@ -27,6 +28,7 @@ import {
   filterAssignmentsShadowedBySubSchedules,
 } from "@/lib/sub-schedules";
 import { getSupabaseAdminClient } from "@/lib/supabase";
+import { startStage } from "@/lib/server-performance";
 import type {
   AppRole,
   AppSession,
@@ -588,22 +590,26 @@ function getExtendedMonthBounds(month: string) {
   };
 }
 
-function resolvePreferredScheduleId(
-  schedules: Pick<Schedule, "id">[],
-  preferredScheduleId: string | null | undefined,
-  session?: AppSession | null,
-) {
-  const preferred = preferredScheduleId?.trim();
+type ScheduleSelection = {
+  requestedId: string | null;
+  homeId: string | null;
+  employeeId: string | null;
+};
 
-  if (preferred && schedules.some((schedule) => schedule.id === preferred)) {
-    return preferred;
+function resolvePreferredScheduleId(schedules: Schedule[], selection: ScheduleSelection) {
+  const { requestedId, homeId, employeeId } = selection;
+  if (requestedId && schedules.some((schedule) => schedule.id === requestedId)) {
+    return requestedId;
   }
 
-  if (session?.scheduleId && schedules.some((schedule) => schedule.id === session.scheduleId)) {
-    return session.scheduleId;
+  if (homeId && schedules.some((schedule) => schedule.id === homeId)) {
+    return homeId;
   }
 
-  return schedules[0]?.id ?? null;
+  const linked = employeeId
+    ? schedules.find((schedule) => schedule.employees.some((employee) => employee.id === employeeId))
+    : undefined;
+  return linked?.id ?? schedules[0]?.id ?? null;
 }
 
 function mapProductionUnits(rows: ProductionUnitRow[]) {
@@ -886,6 +892,7 @@ async function runScopedSchedulesWithEmployees(
   }
 
   const session = sessionFromScopeCacheKey(scope);
+  const endRoster = startStage("roster");
   const [schedulesResult, employeesResult, employeeCompetenciesResult, scheduleCompetenciesResult] = await Promise.all([
     applySessionScope(
       supabase.from("schedules").select("id, name, start_date, day_shift_days, night_shift_days, off_days, is_active, company_id, site_id, business_area_id"),
@@ -916,6 +923,7 @@ async function runScopedSchedulesWithEmployees(
   const employeeCompetencyRows = (employeeCompetenciesResult.data as EmployeeCompetencyRow[] | null) ?? [];
   const scheduleCompetencyRows = (scheduleCompetenciesResult.data as ScheduleCompetencyRow[] | null) ?? [];
   const employeesBySchedule = buildEmployeesBySchedule(employeeRows, employeeCompetencyRows);
+  endRoster?.();
 
   return {
     schedules: mapSchedules((schedulesResult.data as ScheduleRow[] | null) ?? [], employeesBySchedule, scheduleCompetencyRows),
@@ -1267,7 +1275,7 @@ type ScheduleReferenceSnapshotOptions = {
   includeAwayAssignments?: boolean;
   assignmentWindow?: "month" | "extended" | "schedule-page" | "all-schedule-sets";
   completedSetWindow?: "month" | "extended";
-  scheduleDataScheduleId?: string | null;
+  scheduleSelection?: ScheduleSelection;
 };
 
 /**
@@ -1338,7 +1346,7 @@ async function runScheduleReferenceSnapshot(
     includeAwayAssignments = false,
     assignmentWindow = "month",
     completedSetWindow = "month",
-    scheduleDataScheduleId,
+    scheduleSelection,
   } = options;
 
   const completedMonths =
@@ -1347,6 +1355,7 @@ async function runScheduleReferenceSnapshot(
   // Batch 1 — the scoped schedule/employee reference plus every reference query
   // that does not depend on the resolved employee list or data window. Running
   // them together means these reads no longer wait on the reference round-trip.
+  const endReferences = startStage("references");
   const [
     scheduleReference,
     competenciesResult,
@@ -1398,6 +1407,7 @@ async function runScheduleReferenceSnapshot(
       : Promise.resolve({ data: [], error: null }),
   ]);
 
+  endReferences?.();
   if (!scheduleReference) {
     if (options.mobileWeek) throw new Error("Mobile roster unavailable");
     return emptySnapshot(month);
@@ -1412,9 +1422,7 @@ async function runScheduleReferenceSnapshot(
     return emptySnapshot(month);
   }
   const resolvedScheduleDataScheduleId = mobileCrew?.id ?? (
-    scheduleDataScheduleId === undefined
-      ? null
-      : resolvePreferredScheduleId(scheduleReference.schedules, scheduleDataScheduleId, session)
+    scheduleSelection ? resolvePreferredScheduleId(scheduleReference.schedules, scheduleSelection) : null
   );
   const scheduleForDataWindow = resolvedScheduleDataScheduleId
     ? scheduleReference.schedules.find((schedule) => schedule.id === resolvedScheduleDataScheduleId) ?? null
@@ -1433,6 +1441,7 @@ async function runScheduleReferenceSnapshot(
   const selectedScheduleEmployeeIds = scheduleForDataWindow?.employees.map((employee) => employee.id) ?? [];
 
   // Batch 2 — reads that depend on the resolved employee list / data window.
+  const endAssignments = startStage("assignments");
   const [
     assignmentsResult,
     awayAssignmentsResult,
@@ -1545,6 +1554,7 @@ async function runScheduleReferenceSnapshot(
       : Promise.resolve({ data: [], error: null }),
   ]);
 
+  endAssignments?.();
   const queryErrors: Parameters<typeof logSnapshotQueryErrors>[1] = [
     ...(scheduleReference.errors ?? []),
     ["competencies", competenciesResult.error],
@@ -1586,6 +1596,7 @@ async function runScheduleReferenceSnapshot(
         ).map((entry) => entry.row)
       : assignmentRows;
   const mappedAssignments = includeAssignments ? mapAssignments(filteredAssignmentRows) : [];
+  const endProjections = startStage("projections");
   const subScheduleProjections =
     includeProjectedAssignments && includeSubSchedules && includeSubScheduleAssignments
       ? buildProjectedSubScheduleAssignments({
@@ -1611,6 +1622,7 @@ async function runScheduleReferenceSnapshot(
         })
       : [];
 
+  endProjections?.();
   return {
     month,
     productionUnits: [],
@@ -1655,7 +1667,14 @@ export const getSchedulePageSnapshot = cache(async function getSchedulePageSnaps
 ): Promise<SchedulePageSnapshot> {
   // "all" renders every schedule stacked read-only, so nothing is scoped to a
   // single schedule and all assignments are returned unfiltered.
-  const isAllShifts = selectedScheduleId === "all";
+  // The reference cache only retains organization scope. Pass the selection
+  // inputs separately so the query and the rendered grid agree on fallbacks.
+  const requestedId = selectedScheduleId?.trim() || null;
+  const selection = requestedId === ALL_SCHEDULES_PARAM ? undefined : {
+    requestedId,
+    homeId: session?.scheduleId ?? null,
+    employeeId: session?.employeeId ?? null,
+  };
   const snapshot = await getScheduleReferenceSnapshot(month, session, {
     includeEmployeeCompetencies: true,
     includeCompetencies: true,
@@ -1669,12 +1688,11 @@ export const getSchedulePageSnapshot = cache(async function getSchedulePageSnaps
     includeCompletedSets: true,
     assignmentWindow: "schedule-page",
     completedSetWindow: "extended",
-    scheduleDataScheduleId: isAllShifts ? undefined : selectedScheduleId,
+    scheduleSelection: selection,
   });
-  const resolvedSelectedScheduleId = isAllShifts
-    ? "all"
-    : resolvePreferredScheduleId(snapshot.schedules, selectedScheduleId, session);
-  const filterScheduleId = isAllShifts ? null : resolvedSelectedScheduleId;
+  const endShape = startStage("shape");
+  const filterScheduleId = selection ? resolvePreferredScheduleId(snapshot.schedules, selection) : null;
+  const resolvedSelectedScheduleId = selection ? filterScheduleId : ALL_SCHEDULES_PARAM;
   const assignments = filterScheduleId
     ? snapshot.assignments.filter((assignment) => assignment.scheduleId === filterScheduleId)
     : snapshot.assignments;
@@ -1689,7 +1707,7 @@ export const getSchedulePageSnapshot = cache(async function getSchedulePageSnaps
     : snapshot.completedSets;
   const monthDays = getMonthDays(month);
 
-  return {
+  const view = {
     month: snapshot.month,
     selectedScheduleId: resolvedSelectedScheduleId,
     schedules: snapshot.schedules,
@@ -1706,6 +1724,8 @@ export const getSchedulePageSnapshot = cache(async function getSchedulePageSnaps
       ? Array.from(getCompletedSetDatesForMonth(completedSets, filterScheduleId, monthDays))
       : [],
   };
+  endShape?.();
+  return view;
 });
 
 export const getOvertimeBoardSnapshot = cache(async function getOvertimeBoardSnapshot(
@@ -2065,6 +2085,7 @@ export async function getMetricsAssignmentHistory(today: string, session?: AppSe
   }
 
   const yearStart = getYearStart(today);
+  const endHistory = startStage("history");
   const [assignmentResult, subSchedulesResult, subScheduleCompetenciesResult, subScheduleAssignmentsResult, schedulesResult, scheduleCompetenciesResult, employeesResult] =
     await Promise.all([
       fetchAllRows<AssignmentRow>(
@@ -2123,6 +2144,7 @@ export async function getMetricsAssignmentHistory(today: string, session?: AppSe
         .order("first_name"),
     ]);
 
+  endHistory?.();
   if (
     assignmentResult.error ||
     subSchedulesResult.error ||
@@ -2135,6 +2157,7 @@ export async function getMetricsAssignmentHistory(today: string, session?: AppSe
     return [];
   }
 
+  const endShape = startStage("shape");
   const employeesBySchedule = buildEmployeesBySchedule(
     (employeesResult.data as EmployeeRow[] | null) ?? [],
     [],
@@ -2160,7 +2183,7 @@ export async function getMetricsAssignmentHistory(today: string, session?: AppSe
     subScheduleAssignments,
   ).map((entry) => entry.row);
 
-  return [
+  const history = [
     ...mapAssignments(filteredAssignments),
     ...buildProjectedSubScheduleAssignments({
       schedules,
@@ -2168,6 +2191,8 @@ export async function getMetricsAssignmentHistory(today: string, session?: AppSe
       subScheduleAssignments,
     }),
   ];
+  endShape?.();
+  return history;
 }
 
 /**

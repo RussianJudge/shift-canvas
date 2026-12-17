@@ -1,0 +1,90 @@
+# Website performance baseline, 2026-12-17
+
+The website on getschwifty.app was serving `claude-visual-updates` at `3efa908` when checked. The local build is based on `mobile-app` at `2d275f5` plus Phase 0 instrumentation. These are different revisions. No live configuration or database changes were made.
+
+## Local production build
+
+Warm full-document GETs, Next 15.5.14 / Node 26.13.1, synthetic December 2026 roster. Four crews of 40, 20 competencies, 2,400 December assignments, 10,500 history rows. Each pair is p50 / p75 milliseconds. One discarded warm-up followed by 20 runs per route per scenario, 240 measured responses. Delay is added per mock read, not once per page. No real SQL runs.
+
+| Page | Role | App calls / HTTP reads | Decoded bytes | Headers, 0 ms | Complete, 0 ms | Headers, +25 ms | Complete, +25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| My schedule | Worker | 21 / 21 | 220,063 | 7 / 8 | 25 / 27 | 60 / 61 | 128 / 130 |
+| Team | Leader | 21 / 21 | 321,315 | 6 / 6 | 30 / 30 | 59 / 59 | 133 / 135 |
+| Sub-schedule | Leader | 31 / 24 | 162,756 | 5 / 6 | 22 / 22 | 58 / 59 | 150 / 151 |
+| Overtime | Worker | 26 / 26 | 766,657 | 5 / 5 | 40 / 41 | 58 / 58 | 223 / 224 |
+| Mutuals | Worker | 16 / 16 | 69,620 | 4 / 4 | 7 / 8 | 57 / 57 | 192 / 192 |
+| Metrics | Admin | 33 / 31 | 2,622,034 | 9 / 10 | 118 / 121 | 59 / 60 | 456 / 459 |
+
+Counts include session, unread badge and, for admins, viewing options. Transport requests were checked against the receiving server for each sample. Next reused seven fetches on Sub-schedule and two on Metrics. The smaller loader-only Overtime fixture had 17 calls; 2,400 assignments need two extra pages here. Header times are not first paint. Decoded bytes include HTML and inline RSC data, not compressed transfer size, CSS, JS or images. These are not production latencies or iPhone numbers.
+
+The increase in p75 response time with fixed latency is consistent with about four sequential waits on My schedule, seven on Mutuals and thirteen on Metrics. Optimizing individual query execution alone will not remove these waits.
+
+## Repeat the baseline
+
+Run in order, not concurrently with a dev server. The benchmark uses the same `.next` directory. Never deploy the fixture build; rebuild normally before using the real website locally.
+
+```sh
+npm run test:perf
+npm run build:perf
+npm run bench:pages
+PERF_FIXTURE_DELAY_MS=25 npm run bench:pages
+npm run bench:pages -- --preview
+npm run build
+```
+
+The optional preview prints a loopback-only URL, substitutes an admin fixture, rejects non-GET requests and stops after ten minutes or Ctrl+C. It does not support edits. Use `PERF_RUNS=1` for a smoke test, `PERF_VERBOSE=1` for per-loader output. `npm test` includes deterministic loader budgets; it does not need sockets, Supabase or a Next build. The unit harness counts logical fetches grouped by dependency batch, not network timings. Update the harness and budgets when loaders change.
+
+## Reading the measurements
+
+- Both flags default off. For a real preview set `SCHWIFTY_PERF=1` at runtime and `NEXT_PUBLIC_SCHWIFTY_PERF=1` at build time. Use normal preview credentials and `npm run build`, not the fixture build. Remove flags and rebuild when done. No browser analytics collector is added.
+- Server: filter logs for `workspace.loader`. Group by trace within a React render. `wallMs` is elapsed loader time including parsing and shaping. `sumFetchMs` adds time to response headers, including overlapping calls, and is not SQL time. Roster overlaps references. The HTTP counter uses Node's Undici request channel; verify support before interpreting zeros in other runtimes. Calls, rows, errors and offset/limit pages are logical per table. Rows are inferred from Content-Range; missing ranges count as unknown. HEAD counts have no body. Check errors even for completed loaders because the app can return fallback data.
+- Browser: filter the console for `workspace.browser` or inspect `schwifty:` marks in the Performance panel. Preserve logs across document navigation. Marks approximate hydrated content after a paint opportunity, not exact first paint. Schedule waits for virtual rows or a genuine empty result. Metrics emits five sections plus first and last. Separate document, client and back/forward-cache visits. A hidden tab can defer animation frames. Compare within the same action, role, size bucket and viewport.
+- Smoke-tested the local fixture in a desktop browser, including personal and team Schedule, client navigation through all five Metrics markers, collapsed navigation to Overtime and a 390 x 844 drawer navigation to Mutuals. A mobile-width desktop test is not Safari or installed-mode validation.
+
+## Hosted measurements
+
+Vercel settings showed Montreal (`yul1`, ca-central-1). The linked Supabase pooler is in `us-east-1`. Two identical, temporary Vercel previews ran a read-only probe against the same Supabase project. Placement was verified in the deployment and at runtime. One warm-up discarded per region, 20 measured requests per region, four serial lookups of a nonexistent profile ID per request. Values below are p50 / p75 in ms.
+
+| Function region | One read (80 samples) | Four serial reads | Browser request total |
+| --- | ---: | ---: | ---: |
+| Montreal (yul1) | 73.7 / 99.3 | 296.0 / 339.7 | 403.9 / 457.5 |
+| US East (iad1) | 37.1 / 45.0 | 136.8 / 191.4 | 248.1 / 368.0 |
+
+US East saved 159 ms at the median on the four-read chain. These are tiny PostgREST reads, not actual page loads or SQL execution times. Do not add this difference to the simulated gains below. Both test deployments were removed. Test the full app in iad1 before changing production.
+
+The Supabase Query Performance dashboard showed three frequent schedule assignment SELECT shapes with 59,609 / 27,645 / 17,201 calls and 25 / 30 / 35 ms mean execution times. The most frequent profile SELECT shown averaged 1 ms across 106,866 calls. Three mutual posting-date SELECTs averaged 1 ms each. These are cumulative project observations, not a controlled interval or specific deployment. The CLI login was invalid; the dashboard was viewed read-only.
+
+Remaining before comparing a rollout:
+
+1. Capture `docs/performance-database-snapshot.sql` twice around a fixed interval with approved SQL access. Match statement IDs, subtract calls, total time and buffer counters, and divide delta total by positive delta calls. Discard reset/evicted counters. Treat relation labels as hints. PostgREST can return a single JSON result row for many application rows. Do not reset statistics. Inspect representative SELECT plans with buffers on staging only.
+2. Run at least 20 comparable samples per priority case on the same preview revision and seeded data. Separate cold visits, warm expanded/collapsed clicks, month/team switches, back/forward and installed iPhone vs Safari. Record p50/p75 tap-to-ready, first/last Metrics, long tasks, server wait, transferred bytes and failures. Use a larger sample for p95. Count missing ready events as failures rather than dropping them. Do not export raw network captures, cookies or user data.
+3. Compare to the plan's targets. Keep production unchanged pending review. First candidates are session consolidation, a personal-only read path and avoiding serial history downloads.
+
+## Phase 1 local comparison
+
+Same fixture and sample counts as the baseline with `SCHWIFTY_SESSION_RPC=1`. Timings include simulated data, not hosted PostgreSQL. Each page now uses one session read instead of six. The other change is earlier streaming: the neutral fallback waits on neither session nor admin controls. Complete response still includes the controls.
+
+| Page | Calls / HTTP reads | Decoded bytes | Complete, 0 ms | Headers, +25 ms | Complete, +25 ms | Previous p75, +25 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| My schedule | 16 / 16 | 201,041 | 24 / 26 | 3 / 4 | 101 / 102 | 130 |
+| Team | 16 / 16 | 301,770 | 29 / 31 | 3 / 3 | 106 / 107 | 135 |
+| Sub-schedule | 26 / 19 | 143,211 | 20 / 21 | 3 / 3 | 125 / 125 | 151 |
+| Overtime | 21 / 21 | 758,406 | 39 / 41 | 3 / 3 | 197 / 199 | 224 |
+| Mutuals | 11 / 11 | 75,126 | 8 / 8 | 2 / 3 | 166 / 167 | 192 |
+| Metrics | 28 / 26 | 2,617,496 | 116 / 122 | 3 / 3 | 430 / 435 | 459 |
+
+To repeat, add `SCHWIFTY_SESSION_RPC=1` to the two benchmark invocations above. After the timed runs, the benchmark holds back the session and admin options in turn, checks the streamed HTML, and simulates cookie tampering, a query outage (expected server error in logs), demotion and deletion. The legacy reader was also smoke-tested with the flag off.
+
+Run the migration and permissions test in a disposable in-memory PostgreSQL instance, independent of the benchmark and live data:
+
+```sh
+test_dir=$(mktemp -d)
+npm install --prefix "$test_dir" --ignore-scripts @electric-sql/pglite@0.6.3
+NODE_PATH="$test_dir/node_modules" node --test tests/performance/workspace-session.cjs
+```
+
+### Rollout
+
+1. Apply [the additive migration](../supabase/migrations/202612170001_workspace_session.sql) to staging first. Verify service-role-only execution and compare the same test accounts with the reader off and on in separate requests. Include linked/unlinked workers, changed shifts, unassigned staff, demotions, deleted profiles and all three admin scope levels.
+2. Enable server-only `SCHWIFTY_SESSION_RPC=1` on Preview and redeploy. Verify scope changes and one session HTTP request per render. An invalid link or missing profile gives no session; an unavailable RPC fails closed with a server error, not a stale cookie or a sign-in redirect. The default reader remains unchanged while the flag is off.
+3. Only enable in production after applying the migration there and verifying staging parity. To roll back remove the flag and redeploy; leave the additive function in place.

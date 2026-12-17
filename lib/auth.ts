@@ -6,6 +6,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { resolveSessionScheduleId } from "@/lib/session-schedule";
+import { measureLoader } from "@/lib/server-performance";
 import { getSupabaseAdminClient } from "@/lib/supabase";
 import type { AppRole, AppSession } from "@/lib/types";
 
@@ -39,6 +40,13 @@ type ProfileSessionRow = {
   company_id: string;
   site_id: string;
   business_area_id: string;
+};
+
+type WorkspaceSessionRow = ProfileSessionRow & {
+  schedule_name: string | null;
+  company_name: string;
+  site_name: string;
+  business_area_name: string;
 };
 
 type NamedScopeRow = {
@@ -128,15 +136,10 @@ function decodeSession(value: string | undefined): AppSession | null {
   }
 }
 
-/**
- * Reads the current signed session cookie, if one exists.
- *
- * Memoized per request. Resolving a session costs a `profiles` lookup plus the
- * employee and scope-name queries batched after it, and a route with a
- * `loading.tsx` resolves it at least twice — once for the fallback shell and
- * once for the page.
- */
-export const getAppSession = cache(async () => {
+/** Share a verified, refreshed session only within the current request. */
+export const getAppSession = cache(() => measureLoader("session", undefined, readAppSession));
+
+async function readAppSession() {
   const cookieStore = await cookies();
   const cookieSession = decodeSession(cookieStore.get(SESSION_COOKIE)?.value);
 
@@ -145,9 +148,24 @@ export const getAppSession = cache(async () => {
   }
 
   const supabase = getSupabaseAdminClient();
+  const useSessionRpc = process.env.SCHWIFTY_SESSION_RPC === "1";
 
   if (!supabase) {
+    if (useSessionRpc) throw new Error("Workspace session lookup is not configured.");
     return cookieSession;
+  }
+
+  // Rollback is explicit. An unavailable RPC is not a deleted account, and a
+  // signed but stale cookie cannot stand in for the database's scope checks.
+  if (useSessionRpc) {
+    const { data, error } = await supabase.rpc("get_workspace_session_v1", {
+      p_email: cookieSession.email,
+      p_active_site_id: cookieSession.activeSiteId ?? null,
+      p_active_business_area_id: cookieSession.activeBusinessAreaId ?? null,
+    }).maybeSingle<WorkspaceSessionRow>();
+
+    if (error) throw new Error("Could not refresh the workspace session.");
+    return data ? refreshedSession(cookieSession, data) : null;
   }
 
   /**
@@ -252,24 +270,35 @@ export const getAppSession = cache(async () => {
     businessAreaName = (businessAreaResult.data as NamedScopeRow | null)?.name ?? businessAreaName;
   }
 
+  return refreshedSession(cookieSession, {
+    ...profile,
+    schedule_id: resolvedScheduleId,
+    schedule_name: scheduleName,
+    company_name: companyName,
+    site_name: siteName,
+    business_area_name: businessAreaName,
+  });
+}
+
+function refreshedSession(cookieSession: AppSession, profile: WorkspaceSessionRow): AppSession {
   return {
     ...cookieSession,
     role: profile.role,
     displayName: profile.display_name || profile.email.split("@")[0] || cookieSession.displayName,
-    scheduleId: resolvedScheduleId,
+    scheduleId: profile.schedule_id,
     employeeId: profile.employee_id,
-    scheduleName,
+    scheduleName: profile.schedule_name,
     companyId: profile.company_id,
     siteId: profile.site_id,
     businessAreaId: profile.business_area_id,
-    companyName,
-    siteName,
-    businessAreaName,
+    companyName: profile.company_name,
+    siteName: profile.site_name,
+    businessAreaName: profile.business_area_name,
     activeSiteId: profile.role === "admin" ? cookieSession.activeSiteId ?? null : profile.site_id,
     activeBusinessAreaId:
       profile.role === "admin" ? cookieSession.activeBusinessAreaId ?? null : profile.business_area_id,
   };
-});
+}
 
 /** Writes a fresh signed session cookie after sign-in. */
 export async function setAppSession(session: AppSession) {

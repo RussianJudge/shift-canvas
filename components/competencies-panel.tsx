@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkspaceMilestone } from "@/components/workspace-performance";
+
 import { useEffect, useMemo, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -362,6 +364,7 @@ export function CompetenciesPanel({
 
   return (
     <section className="panel-frame">
+      <WorkspaceMilestone count={snapshot.competencies.length} />
       <div className="panel-heading panel-heading--simple">
         <h1 className="panel-title">Competencies</h1>
       </div>

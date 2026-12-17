@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkspaceMilestone } from "@/components/workspace-performance";
+
 import { useMemo, useOptimistic, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -149,6 +151,7 @@ export function NotificationsPanel({
 
   return (
     <section className="panel-frame notifications">
+      <WorkspaceMilestone count={notifications.length} />
       <header className="notifications__header">
         <div>
           <h1 className="notifications__title">Notifications</h1>

@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { createHmac, randomBytes } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import { once } from "node:events";
+import type { AppRole } from "../../lib/types";
+import { fixtureRead, fixtureSession, makeFixtures, month } from "../performance-fixture";
+
+const cases: [AppRole, string, string][] = [
+  ["worker", "personal", "/schedule?scope=mine&month=" + month],
+  ["leader", "team", "/schedule?schedule=team0&month=" + month],
+  ["leader", "sub", "/schedule?schedule=sub%3Asub1&month=" + month],
+  ["worker", "overtime", "/overtime?month=" + month],
+  ["worker", "mutuals", "/mutuals?month=" + month],
+  ["admin", "metrics", "/metrics?month=" + month],
+];
+
+async function local(server: Server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  return "http://127.0.0.1:" + address.port;
+}
+
+const secret = randomBytes(32).toString("hex");
+function fixtureCookie(role: AppRole) {
+  const payload = Buffer.from(JSON.stringify({ version: 2, payload: fixtureSession(role) })).toString("base64url");
+  return "shift-canvas-session=" + payload + "." + createHmac("sha256", secret).update(payload).digest("base64url");
+}
+
+function percentile(values: number[], p: number) {
+  return Math.round([...values].sort((a, b) => a - b)[Math.ceil(values.length * p) - 1]);
+}
+
+async function main() {
+  const samples = Number(process.env.PERF_RUNS ?? 20);
+  const delay = Number(process.env.PERF_FIXTURE_DELAY_MS ?? 0);
+  assert(Number.isInteger(samples) && samples > 0 && samples <= 100);
+  assert(Number.isFinite(delay) && delay >= 0 && delay <= 500);
+  const tables = makeFixtures();
+  const rpc = process.env.SCHWIFTY_SESSION_RPC === "1";
+  let sessionGate: Promise<void> | undefined;
+  let optionsGate: Promise<void> | undefined;
+  let failSession = false;
+  let reads = 0;
+  const database = createServer(async (req, res) => {
+    const url = new URL(req.url!, "http://localhost");
+    const sessionRead = rpc && req.method === "POST" && url.pathname === "/rest/v1/rpc/get_workspace_session_v1";
+    if (!sessionRead && (!url.pathname.startsWith("/rest/v1/") || !["GET", "HEAD"].includes(req.method ?? ""))) {
+      res.writeHead(405).end();
+      return;
+    }
+    reads++;
+    if (optionsGate && url.pathname === "/rest/v1/sites" && url.searchParams.has("company_id")) {
+      await optionsGate;
+    }
+    let result;
+    if (sessionRead) {
+      await sessionGate;
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const params = JSON.parse(body);
+      assert.match(params.p_email, /^(worker|leader|admin)@example\.invalid$/);
+      const profile = tables.profiles.find(row => row.email === params.p_email);
+      assert.deepEqual(params, {
+        p_email: params.p_email, p_active_site_id: "site", p_active_business_area_id: "area",
+      });
+      if (failSession) {
+        res.writeHead(503, { "content-type": "application/json" }).end(JSON.stringify({ message: "fixture failure" }));
+        return;
+      }
+      result = {
+        page: profile ? [{ ...profile, schedule_name: "601", company_name: "Company", site_name: "Site", business_area_name: "Area" }] : [],
+        range: profile ? "0-0/*" : "*/0",
+      };
+    } else {
+      result = fixtureRead(tables, url);
+    }
+    const { page, range } = result;
+    const send = () => {
+      res.setHeader("content-type", "application/json");
+      res.setHeader("content-range", req.method === "HEAD" ? "*/0" : range);
+      res.end(JSON.stringify(page));
+    };
+    if (delay) setTimeout(send, delay);
+    else send();
+  });
+
+  // Bind both origins ourselves. There is deliberately no target URL option.
+  const fixtureOrigin = await local(database);
+  Object.assign(process.env, {
+    NODE_ENV: "production", NEXT_PUBLIC_SUPABASE_URL: fixtureOrigin,
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: "fixture", SUPABASE_SERVICE_ROLE_KEY: "fixture",
+    SHIFT_CANVAS_SESSION_SECRET: secret, RESEND_API_KEY: "", SCHWIFTY_PERF: "1",
+  });
+  // Next inlines NEXT_PUBLIC_* at build time. Rewrite only the dedicated
+  // benchmark build's sentinel origin and reject non-local fetches entirely.
+  const realFetch = globalThis.fetch;
+  let origin = "";
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.origin === "http://127.0.0.1:1") {
+      return realFetch(fixtureOrigin + url.pathname + url.search, init);
+    }
+    if (url.origin !== fixtureOrigin && url.origin !== origin) {
+      throw new Error("Unexpected origin. Run npm run build:perf before the benchmark.");
+    }
+    return realFetch(input, init);
+  };
+  const { default: next } = await import("next");
+  const app = next({ dev: false, hostname: "127.0.0.1" });
+  const handle = app.getRequestHandler();
+  const preview = process.argv.includes("--preview");
+  const http = createServer((req, res) => {
+    if (preview) {
+      if (req.method !== "GET" || req.headers.host !== new URL(origin).host) {
+        res.writeHead(405).end();
+        return;
+      }
+      req.headers.cookie = fixtureCookie("admin");
+    }
+    return handle(req, res);
+  });
+  const log = console.info;
+  let calls = 0, dispatched = 0, failures = 0;
+  const sessions: number[] = [];
+  let adminOptions = 0;
+  console.info = (line, ...extra) => {
+    if (typeof line !== "string" || !line.startsWith('{"event":"workspace.loader"')) return log(line, ...extra);
+    const entry = JSON.parse(line);
+    if (entry.loader === "session") sessions.push(entry.calls);
+    if (entry.loader === "admin-options") adminOptions++;
+    calls += entry.calls;
+    dispatched += entry.httpRequests;
+    if (!entry.completed || Object.values<{ errors: number }>(entry.reads).some(read => read.errors)) failures++;
+    if (process.env.PERF_VERBOSE) log(line);
+  };
+  try {
+    await app.prepare();
+    origin = await local(http);
+    if (preview) {
+      console.log("Read-only fixture preview for 10 minutes:", origin + cases[0][2]);
+      await new Promise<void>(resolve => {
+        const timeout = setTimeout(resolve, 600000);
+        process.once("SIGINT", () => { clearTimeout(timeout); resolve(); });
+      });
+      return;
+    }
+    const report = [];
+    for (const [role, name, path] of cases) {
+      const durations = [], firstBytes = [], bytes = [], requests = [], fetches = [];
+      for (let i = 0; i <= samples; i++) {
+        calls = dispatched = failures = reads = 0;
+        sessions.length = adminOptions = 0;
+        const start = performance.now();
+        const response = await realFetch(origin + path, {
+          redirect: "error", headers: { cookie: fixtureCookie(role) }, signal: AbortSignal.timeout(30000),
+        });
+        const headers = performance.now();
+        const body = await response.text();
+        const end = performance.now();
+        assert.equal(response.status, 200);
+        const digests = Array.from(body.matchAll(/data-dgst="([^"]*)"/g), m => m[1]);
+        assert.deepEqual(digests.filter(d => d !== "BAILOUT_TO_CLIENT_SIDE_RENDERING"), [], name);
+        assert.ok(!body.includes("NEXT_REDIRECT") && body.includes("workspace-content"), name + " shell");
+        assert.ok(reads > 0, "expected loopback reads");
+        assert.equal(failures, 0, name + " failed loader");
+        assert.deepEqual(sessions, [rpc ? 1 : 6], name + " session reads");
+        assert.equal(adminOptions, role === "admin" ? 1 : 0, name + " admin options");
+        assert.equal(body.includes("Viewing Context"), role === "admin", name + " scope controls");
+        assert.equal(dispatched, reads, name + " transport count");
+        assert.ok(calls >= reads, name + " logical fetch count");
+        if (i === 0) continue; // One discarded warm-up per route.
+        firstBytes.push(headers - start);
+        durations.push(end - start);
+        bytes.push(Buffer.byteLength(body));
+        requests.push(reads);
+        fetches.push(calls);
+      }
+      report.push({
+        name, role, calls: percentile(fetches, 0.5), reads: percentile(requests, 0.5), decodedBytes: percentile(bytes, 0.5),
+        headersP50: percentile(firstBytes, 0.5), headersP75: percentile(firstBytes, 0.75),
+        completeP50: percentile(durations, 0.5), completeP75: percentile(durations, 0.75),
+      });
+    }
+    console.log("Loopback fixture, warm full documents only. Session RPC:", rpc, "samples:", samples, "delay per read (ms):", delay);
+    console.table(report);
+    const leader = tables.profiles.find(p => p.role === "leader")!;
+    leader.employee_id = leader.schedule_id = null;
+    async function teamPage(schedule = "") {
+      const response = await realFetch(origin + "/schedule?scope=team&month=" + month + schedule, {
+        headers: { cookie: fixtureCookie("leader") }, signal: AbortSignal.timeout(30000),
+      });
+      assert.equal(response.status, 200);
+      return response.text();
+    }
+    const defaultTeam = await teamPage();
+    assert.ok(defaultTeam.includes('class="schedule-switch__trigger-label">601<'), "default to the first visible shift");
+    assert.ok(!defaultTeam.includes("All shifts overview"));
+    const overview = await teamPage("&schedule=all");
+    assert.ok(overview.includes("All shifts overview"));
+    assert.equal(overview.match(/class="all-shifts-divider__label"/g)?.length, 4);
+    assert.equal(overview.match(/all-shifts-cell [^"]*">\d+</g)?.length, 2400);
+    console.log("Default team and all four populated shifts passed.");
+    if (rpc) {
+      // Block the database rather than comparing wall times. First the neutral
+      // shell, then the authenticated nav, must stream without the next result.
+      let releaseSession!: () => void, releaseOptions!: () => void;
+      sessionGate = new Promise<void>(resolve => { releaseSession = resolve; });
+      optionsGate = new Promise<void>(resolve => { releaseOptions = resolve; });
+      const cookie = fixtureCookie("admin");
+      try {
+        const response = await realFetch(origin + "/schedule?month=" + month, {
+          headers: { cookie }, signal: AbortSignal.timeout(10000),
+        });
+        const stream = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+        let html = "";
+        async function until(marker: string) {
+          while (!html.includes(marker)) {
+            const { done, value } = await stream.read();
+            assert.ok(!done, "missing " + marker);
+            html += value;
+          }
+        }
+        await until('aria-label="Loading Schedule"');
+        assert.doesNotMatch(html, /Administrator|Viewing Context|Fixture/);
+        releaseSession();
+        await until("Administrator");
+        assert.doesNotMatch(html, /Viewing Context/);
+        releaseOptions();
+        await until("Viewing Context");
+        while (!(await stream.read()).done) { /* drain */ }
+      } finally {
+        releaseSession();
+        releaseOptions();
+      }
+
+      async function scopeStatus(value: string, status: number, expectedReads: number) {
+        reads = 0;
+        const res = await realFetch(origin + "/api/admin-scope", { headers: { cookie: value } });
+        await res.text();
+        assert.equal(res.status, status);
+        assert.equal(reads, expectedReads);
+      }
+      const admin = tables.profiles.find(p => p.role === "admin")!;
+      await scopeStatus(cookie + "invalid", 401, 0);
+      await scopeStatus(cookie, 200, 3);
+      // Expect a server error, not a successful response with stale permissions
+      // or a sign-in redirect that treats an outage as a deleted profile.
+      failSession = true;
+      await scopeStatus(cookie, 500, 1);
+      failSession = false;
+      admin.role = "worker";
+      await scopeStatus(cookie, 403, 1);
+      tables.profiles = tables.profiles.filter(p => p !== admin);
+      await scopeStatus(cookie, 401, 1);
+      console.log("Streaming, invalid signature, RPC failure, role change and deleted profile checks passed.");
+    }
+  } finally {
+    console.info = log;
+    http.close();
+    database.close();
+    await app.close();
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exit(1);
+});

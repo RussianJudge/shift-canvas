@@ -4,6 +4,7 @@ import { SchedulesPanel } from "@/components/schedules-panel";
 import { LoadingPanelFrame, LoadingTable, LoadingToolbarWithActions } from "@/components/workspace-loading";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
 import { getSchedulesSnapshot } from "@/lib/data";
 import { formatMonthLabel, getCurrentMonthKey } from "@/lib/scheduling";
 
@@ -16,7 +17,7 @@ async function SchedulesBoard({
   session: Awaited<ReturnType<typeof requireAppSession>>;
   month: string;
 }) {
-  const snapshot = await getSchedulesSnapshot(month, session);
+  const snapshot = await measureLoader("schedules", session.role, () => getSchedulesSnapshot(month, session));
   return <SchedulesPanel snapshot={snapshot} />;
 }
 

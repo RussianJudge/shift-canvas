@@ -4,6 +4,7 @@ import { OvertimePanel } from "@/components/overtime-panel";
 import { OvertimeRouteLoading } from "@/components/route-loading";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
 import { getFutureOvertimeClaimsForEmployee, getOvertimeBoardSnapshot, getOvertimeMonths } from "@/lib/data";
 import { getCurrentMonthKey } from "@/lib/scheduling";
 
@@ -37,8 +38,10 @@ async function OvertimeBoard({
   currentDate: string;
 }) {
   const [availableMonths, futureOvertimeClaims] = await Promise.all([
-    getOvertimeMonths(currentMonth, session),
-    getFutureOvertimeClaimsForEmployee(session.employeeId, currentDate, session),
+    measureLoader("overtime.picker", session.role, () => getOvertimeMonths(currentMonth, session)),
+    measureLoader("overtime.future", session.role, () =>
+      getFutureOvertimeClaimsForEmployee(session.employeeId, currentDate, session),
+    ),
   ]);
   const month =
     requestedMonth && availableMonths.includes(requestedMonth)
@@ -46,7 +49,7 @@ async function OvertimeBoard({
       : availableMonths.includes(currentMonth)
       ? currentMonth
       : availableMonths[0] ?? currentMonth;
-  const snapshot = await getOvertimeBoardSnapshot(month, session);
+  const snapshot = await measureLoader("overtime.board", session.role, () => getOvertimeBoardSnapshot(month, session));
 
   return (
     <OvertimePanel

@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkspaceMilestone } from "@/components/workspace-performance";
+
 import { useEffect, useMemo, useState, useTransition } from "react";
 
 import { saveTimeCodes } from "@/app/actions";
@@ -391,6 +393,7 @@ export function TimeCodesPanel({
 
   return (
     <section className="panel-frame">
+      <WorkspaceMilestone count={snapshot.timeCodes.length} />
       <div className="panel-heading panel-heading--simple">
         <h1 className="panel-title">Time Codes</h1>
       </div>

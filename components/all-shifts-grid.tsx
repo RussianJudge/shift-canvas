@@ -1,5 +1,7 @@
 "use client";
 
+import { beginNavigation, WorkspaceMilestone } from "@/components/workspace-performance";
+
 import { useCallback, useMemo } from "react";
 
 import { AppDateSelector } from "@/components/app-date-selector";
@@ -45,6 +47,7 @@ export function AllShiftsGrid({
 
   const goToSchedule = useCallback(
     (scheduleId: string) => {
+      beginNavigation("/schedule", "team", true);
       window.location.assign(`/schedule?month=${month}&schedule=${scheduleId}`);
     },
     [month],
@@ -52,12 +55,16 @@ export function AllShiftsGrid({
 
   return (
     <section className="panel-frame">
+      <WorkspaceMilestone month={month} count={snapshot.assignments.length} />
       <div className="scheduler-toolbar">
         <AppDateSelector
           mode="month"
           value={month}
           label="Schedule month"
-          onChange={(nextMonth) => window.location.assign(`/schedule?month=${nextMonth}&schedule=all`)}
+          onChange={(nextMonth) => {
+            beginNavigation("/schedule", "month", true);
+            window.location.assign(`/schedule?month=${nextMonth}&schedule=all`);
+          }}
         />
         <label className="field">
           <span>Shift</span>
@@ -113,8 +120,8 @@ export function AllShiftsGrid({
 
                       {monthDays.map((day) => {
                         const shiftKind = shiftForDate(schedule, day.date);
-                        const selection =
-                          snapshot.assignmentIndex[createAssignmentKey(schedule.id, employee.id, day.date)];
+                        const key = createAssignmentKey(schedule.id, employee.id, day.date);
+                        const selection = snapshot.projectedAssignmentIndex[key] ?? snapshot.assignmentIndex[key];
                         const competency = selection?.competencyId ? competencyMap[selection.competencyId] : null;
                         const timeCode = selection?.timeCodeId ? timeCodeMap[selection.timeCodeId] : null;
                         const colorToken = timeCode?.colorToken ?? competency?.colorToken ?? "";

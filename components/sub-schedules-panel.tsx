@@ -1,5 +1,7 @@
 "use client";
 
+import { beginNavigation, WorkspaceMilestone } from "@/components/workspace-performance";
+
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
@@ -1112,6 +1114,7 @@ export function SubSchedulesPanel({
   }
 
   function handleMonthChange(nextMonth: string) {
+    beginNavigation("/schedule", "month");
     const params = new URLSearchParams({ month: nextMonth });
 
     if (selectedSubScheduleId) {
@@ -1296,6 +1299,7 @@ export function SubSchedulesPanel({
 
   return (
     <section className="panel-frame">
+      <WorkspaceMilestone month={snapshot.month} count={snapshot.subScheduleAssignments.length} />
       {/* Leads its own toolbar row, as on Schedule: the schedule selector sits
           beside the month so both live on one row. */}
       <div className="page-date-toolbar">

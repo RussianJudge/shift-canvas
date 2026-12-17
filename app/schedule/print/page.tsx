@@ -3,6 +3,8 @@ import Link from "next/link";
 import { PrintDialogLauncher } from "@/components/print-dialog-launcher";
 import { SchedulePrintView } from "@/components/schedule-print-view";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
+import { WorkspaceMilestone } from "@/components/workspace-performance";
 import { getScheduleEmployeeOrder, getSchedulerSnapshot } from "@/lib/data";
 import { scopeScheduleSnapshot } from "@/lib/role-scopes";
 import { formatMonthLabel, getCurrentMonthKey } from "@/lib/scheduling";
@@ -22,11 +24,15 @@ export default async function SchedulePrintPage({
   const currentMonth = getCurrentMonthKey("America/Edmonton");
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
   const month = isMonthKey(resolvedSearchParams?.month) ? resolvedSearchParams!.month! : currentMonth;
-  const snapshot = scopeScheduleSnapshot(await getSchedulerSnapshot(month, session), session);
-  const scheduleEmployeeOrderBySchedule = await getScheduleEmployeeOrder(session);
+  const { snapshot, scheduleEmployeeOrderBySchedule } = await measureLoader("schedule.print", session.role, async () => {
+    const snapshot = scopeScheduleSnapshot(await getSchedulerSnapshot(month, session), session);
+    const scheduleEmployeeOrderBySchedule = await getScheduleEmployeeOrder(session);
+    return { snapshot, scheduleEmployeeOrderBySchedule };
+  });
 
   return (
     <main className="print-preview-page">
+      <WorkspaceMilestone role={session.role} month={month} count={snapshot.assignments.length} />
       <header className="print-preview-toolbar">
         <div>
           <span className="panel-eyebrow">Print Preview</span>

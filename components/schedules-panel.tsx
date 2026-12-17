@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkspaceMilestone } from "@/components/workspace-performance";
+
 import { useMemo, useState, useTransition } from "react";
 
 import { saveSchedules } from "@/app/actions";
@@ -263,6 +265,7 @@ export function SchedulesPanel({
   return (
     <>
     <section className="panel-frame">
+      <WorkspaceMilestone count={snapshot.schedules.length} />
       <div className="panel-heading panel-heading--simple">
         <h1 className="panel-title">Shifts</h1>
       </div>

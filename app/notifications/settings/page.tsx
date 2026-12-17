@@ -3,6 +3,8 @@ import Link from "next/link";
 import { NotificationSettingsPanel } from "@/components/notification-settings-panel";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
+import { WorkspaceMilestone } from "@/components/workspace-performance";
 import { getNotificationEmailSettings, readNotificationEmailSubscriptions } from "@/lib/data";
 
 export const dynamic = "force-dynamic";
@@ -23,9 +25,11 @@ export default async function NotificationSettingsPage({
 }) {
   const session = await requireAppSession(["admin", "leader", "worker"]);
   const { address: confirmationResult } = await searchParams;
-  const subscriptions = session.employeeId
-    ? await readNotificationEmailSubscriptions([session.employeeId])
-    : null;
+  const { subscriptions, addressSettings } = await measureLoader("notifications.settings", session.role, async () => {
+    const subscriptions = session.employeeId ? await readNotificationEmailSubscriptions([session.employeeId]) : null;
+    const addressSettings = await getNotificationEmailSettings(session);
+    return { subscriptions, addressSettings };
+  });
   const employeeId = session.employeeId;
   const subscribedTypes =
     subscriptions?.ok && employeeId
@@ -33,11 +37,11 @@ export default async function NotificationSettingsPage({
           .filter((key: string) => key.startsWith(`${employeeId}:`))
           .map((key: string) => key.slice(key.indexOf(":") + 1))
       : [];
-  const addressSettings = await getNotificationEmailSettings(session);
 
   return (
     <WorkspaceShellFrame viewer={session}>
       <section className="panel-frame">
+        <WorkspaceMilestone count={subscribedTypes.length} />
         <div className="panel-heading panel-heading--split">
           <div>
             <p className="panel-eyebrow">Notifications</p>

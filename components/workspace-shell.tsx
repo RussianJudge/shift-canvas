@@ -17,6 +17,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { setAdminViewingScope, signOut } from "@/app/auth-actions";
 import { BrandLockup } from "@/components/brand-lockup";
+import { beginNavigation, navigationTime, PerformanceRole, useNavigationHistory, WorkspaceMilestone } from "@/components/workspace-performance";
 import { Button, IconButton } from "@/components/ui/button";
 import { Select } from "@/components/ui/field";
 import { deriveInitials } from "@/lib/initials";
@@ -321,21 +322,98 @@ function StreamedNotificationsNavLink({
   return <NotificationsNavLink unreadCount={use(countPromise)} {...linkProps} />;
 }
 
+function StreamedAdminScope({ scopePromise }: { scopePromise: Promise<AdminScopePayload | null> }) {
+  const router = useRouter();
+  const [isAdminScopeCollapsed, setIsAdminScopeCollapsed] = useState(true);
+  const [isUpdatingScope, startScopeTransition] = useTransition();
+  const adminScope = use(scopePromise);
+  if (!adminScope) return null;
+
+  const filteredBusinessAreas = adminScope.businessAreas.filter((area) => area.siteId === adminScope.activeSiteId);
+  function updateScope(siteId: string | null, businessAreaId: string | null) {
+    startScopeTransition(async () => {
+      const result = await setAdminViewingScope({ siteId, businessAreaId });
+      if (result.ok) router.refresh();
+    });
+  }
+
+  return (
+    <section
+      className={`workspace-admin-scope ${
+        isAdminScopeCollapsed ? "workspace-admin-scope--collapsed" : ""
+      }`}
+      aria-label="Admin view scope"
+    >
+      <button
+        type="button"
+        className="workspace-admin-scope__toggle"
+        onClick={() => setIsAdminScopeCollapsed((current) => !current)}
+        aria-expanded={!isAdminScopeCollapsed}
+      >
+        <span className="workspace-admin-scope__heading">
+          <strong>Viewing Context</strong>
+          <span>{adminScope.companyName}</span>
+        </span>
+        <span className="workspace-admin-scope__chevron" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="M6 9l6 6l6-6" />
+          </svg>
+        </span>
+      </button>
+
+      {!isAdminScopeCollapsed ? (
+        <div className="workspace-admin-scope__fields">
+          <Select
+            label="Site"
+            fieldClassName="workspace-admin-scope__field"
+            value={adminScope.activeSiteId ?? ""}
+            onChange={(event) => updateScope(event.target.value || null, null)}
+            disabled={isUpdatingScope}
+          >
+            <option value="">All sites</option>
+            {adminScope.sites.map((site) => (
+              <option key={site.id} value={site.id}>
+                {site.name}
+              </option>
+            ))}
+          </Select>
+
+          <Select
+            label="Business Area"
+            fieldClassName="workspace-admin-scope__field"
+            value={adminScope.activeBusinessAreaId ?? ""}
+            onChange={(event) => updateScope(adminScope.activeSiteId, event.target.value || null)}
+            disabled={isUpdatingScope || !adminScope.activeSiteId}
+          >
+            <option value="">{adminScope.activeSiteId ? "All business areas" : "Select a site first"}</option>
+            {filteredBusinessAreas.map((businessArea) => (
+              <option key={businessArea.id} value={businessArea.id}>
+                {businessArea.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export function WorkspaceShell({
   children,
   viewer,
-  initialAdminScope = null,
+  adminScopePromise,
   unreadCountPromise = Promise.resolve(0),
 }: {
   children: React.ReactNode;
   viewer: AppSession;
-  initialAdminScope?: AdminScopePayload | null;
+  adminScopePromise?: Promise<AdminScopePayload | null>;
   /** Unresolved on purpose: the chrome renders while the count is still in flight. */
   unreadCountPromise?: Promise<number>;
 }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  useNavigationHistory(viewer.role);
   /**
    * The sidebar remembers the user's last choice so a page navigation does not
    * feel like the app is fighting their layout preference.
@@ -350,9 +428,6 @@ export function WorkspaceShell({
    */
   const [isFinePointer, setIsFinePointer] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
-  const [adminScope, setAdminScope] = useState<AdminScopePayload | null>(initialAdminScope);
-  const [isAdminScopeCollapsed, setIsAdminScopeCollapsed] = useState(true);
-  const [isUpdatingScope, startScopeTransition] = useTransition();
   /** null until the first viewport measurement, so mount counts as a change. */
   const wasMobileSidebarModeRef = useRef<boolean | null>(null);
   const navigationGuardRef = useRef<WorkspaceNavigationGuard | null>(null);
@@ -441,10 +516,6 @@ export function WorkspaceShell({
     setIsMobileSidebarOpen(false);
   }, [pathname, isMobileSidebarMode]);
 
-  useEffect(() => {
-    setAdminScope(initialAdminScope);
-  }, [initialAdminScope]);
-
   /**
    * Navigation is derived directly from the resolved app role so page
    * visibility stays centralized here instead of being scattered through the UI.
@@ -478,20 +549,6 @@ export function WorkspaceShell({
           { href: "/profile", label: "My Profile", icon: <ProfileIcon /> },
         ];
 
-  const filteredBusinessAreas = useMemo(() => {
-    if (!adminScope) {
-      return [];
-    }
-
-    const activeSiteId = adminScope.activeSiteId ?? null;
-
-    if (!activeSiteId) {
-      return adminScope.businessAreas;
-    }
-
-    return adminScope.businessAreas.filter((entry) => entry.siteId === activeSiteId);
-  }, [adminScope]);
-
   const currentMonthKey = useMemo(() => getCurrentMonthKey(), []);
   const selectedMonth = searchParams.get("month");
   const viewerInitials = useMemo(() => deriveInitials(viewer.displayName), [viewer.displayName]);
@@ -502,9 +559,11 @@ export function WorkspaceShell({
     const isPlainPrimaryClick =
       event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
     const useDocumentNavigation = isMobileSidebarMode || isCollapsed || shouldUseDocumentNavigation(href);
+    const tap = navigationTime();
     const guard = navigationGuardRef.current;
 
     if (!guard) {
+      if (isPlainPrimaryClick) beginNavigation(href, "sidebar", useDocumentNavigation, tap);
       if (useDocumentNavigation && isPlainPrimaryClick) {
         event.preventDefault();
         window.location.assign(href);
@@ -524,6 +583,7 @@ export function WorkspaceShell({
     }
 
     if (canNavigate) {
+      if (isPlainPrimaryClick) beginNavigation(href, "sidebar", useDocumentNavigation, tap);
       if (useDocumentNavigation && isPlainPrimaryClick) {
         window.location.assign(href);
         return;
@@ -598,111 +658,10 @@ export function WorkspaceShell({
           </nav>
 
           <div className="workspace-sidebar-bottom">
-            {viewer.role === "admin" && adminScope ? (
-              <section
-                className={`workspace-admin-scope ${
-                  isAdminScopeCollapsed ? "workspace-admin-scope--collapsed" : ""
-                }`}
-                aria-label="Admin view scope"
-              >
-                <button
-                  type="button"
-                  className="workspace-admin-scope__toggle"
-                  onClick={() => setIsAdminScopeCollapsed((current) => !current)}
-                  aria-expanded={!isAdminScopeCollapsed}
-                >
-                  <span className="workspace-admin-scope__heading">
-                    <strong>Viewing Context</strong>
-                    <span>{adminScope.companyName}</span>
-                  </span>
-                  <span className="workspace-admin-scope__chevron" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">
-                      <path d="M6 9l6 6l6-6" />
-                    </svg>
-                  </span>
-                </button>
-
-                {!isAdminScopeCollapsed ? (
-                  <div className="workspace-admin-scope__fields">
-                    <Select
-                      label="Site"
-                      fieldClassName="workspace-admin-scope__field"
-                      value={adminScope.activeSiteId ?? ""}
-                      onChange={(event) => {
-                        const nextSiteId = event.target.value || null;
-
-                        startScopeTransition(async () => {
-                          const result = await setAdminViewingScope({
-                            siteId: nextSiteId,
-                            businessAreaId: null,
-                          });
-
-                          if (!result.ok) {
-                            return;
-                          }
-
-                          setAdminScope((current) =>
-                            current
-                              ? {
-                                  ...current,
-                                  activeSiteId: nextSiteId,
-                                  activeBusinessAreaId: null,
-                                }
-                              : current,
-                          );
-                          router.refresh();
-                        });
-                      }}
-                      disabled={isUpdatingScope}
-                    >
-                      <option value="">All sites</option>
-                      {adminScope.sites.map((site) => (
-                        <option key={site.id} value={site.id}>
-                          {site.name}
-                        </option>
-                      ))}
-                    </Select>
-
-                    <Select
-                      label="Business Area"
-                      fieldClassName="workspace-admin-scope__field"
-                      value={adminScope.activeBusinessAreaId ?? ""}
-                      onChange={(event) => {
-                        const nextBusinessAreaId = event.target.value || null;
-
-                        startScopeTransition(async () => {
-                          const result = await setAdminViewingScope({
-                            siteId: adminScope.activeSiteId ?? null,
-                            businessAreaId: nextBusinessAreaId,
-                          });
-
-                          if (!result.ok) {
-                            return;
-                          }
-
-                          setAdminScope((current) =>
-                            current
-                              ? {
-                                  ...current,
-                                  activeBusinessAreaId: nextBusinessAreaId,
-                                }
-                              : current,
-                          );
-                          router.refresh();
-                        });
-                      }}
-                      disabled={isUpdatingScope || !adminScope.activeSiteId}
-                    >
-                      <option value="">{adminScope.activeSiteId ? "All business areas" : "Select a site first"}</option>
-                      {filteredBusinessAreas.map((businessArea) => (
-                        <option key={businessArea.id} value={businessArea.id}>
-                          {businessArea.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                ) : null}
-              </section>
+            {viewer.role === "admin" && adminScopePromise ? (
+              <Suspense fallback={null}>
+                <StreamedAdminScope scopePromise={adminScopePromise} />
+              </Suspense>
             ) : null}
 
             <form action={signOut} className="workspace-session">
@@ -755,7 +714,10 @@ export function WorkspaceShell({
             </div>
           ) : null}
 
-          {children}
+          <PerformanceRole.Provider value={viewer.role}>
+            <WorkspaceMilestone key={pathname + (searchParams.get("month") ?? "")} stage="shell" />
+            {children}
+          </PerformanceRole.Provider>
         </main>
       </section>
       </div>

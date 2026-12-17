@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkspaceMilestone } from "@/components/workspace-performance";
+
 import { useActionState } from "react";
 
 import { requestProfilePasswordReset, type ProfilePasswordResetState } from "@/app/auth-actions";
@@ -25,6 +27,7 @@ export function ProfilePanel({
 
   return (
     <section className="panel">
+      <WorkspaceMilestone count={competencies.length} />
       <div className="panel-heading">
         <h1 className="panel-title">My Profile</h1>
       </div>

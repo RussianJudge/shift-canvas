@@ -1,5 +1,7 @@
 "use client";
 
+import { beginNavigation, WorkspaceMilestone } from "@/components/workspace-performance";
+
 import type { ReactNode } from "react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -192,6 +194,7 @@ export function MetricsPageFrame({
   );
 
   function navigateMonth(nextMonth: string) {
+    beginNavigation("/metrics", "month");
     router.push(`/metrics?month=${nextMonth}`, { scroll: false });
   }
 
@@ -460,6 +463,7 @@ export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSn
 
   return (
     <section className="metrics-section">
+      <WorkspaceMilestone stage="competencies" month={snapshot.month} count={snapshot.schedules.length} />
       <div className="metrics-section__header">
         <div className="metrics-section__title-group">
           <h2 className="metrics-section__title">Competencies By Team</h2>
@@ -841,6 +845,7 @@ export function MetricsOvertimeSection({
 
   return (
     <section className="metrics-section">
+      <WorkspaceMilestone stage="overtime" month={snapshot.month} count={snapshot.schedules.length} />
       <div className="metrics-section__header">
         <div className="metrics-section__title-group">
           <h2 className="metrics-section__title">Overtime Incurred By Team</h2>
@@ -1019,6 +1024,7 @@ export function MetricsFatigueSection({
 
   return (
     <section className="metrics-section">
+      <WorkspaceMilestone stage="fatigue" month={snapshot.month} count={snapshot.schedules.length} />
       <div className="metrics-section__header">
         <div className="metrics-section__title-group">
           <h2 className="metrics-section__title">Fatigue Potential</h2>
@@ -1151,6 +1157,7 @@ export function MetricsFragilitySection({
 
   return (
     <section className="metrics-section">
+      <WorkspaceMilestone stage="fragility" month={snapshot.month} count={snapshot.schedules.length} />
       <div className="metrics-section__header">
         <div className="metrics-section__title-group">
           <h2 className="metrics-section__title">Shift Fragility</h2>
@@ -1274,6 +1281,7 @@ export function MetricsTimeCodeSection({
 
   return (
     <section className="metrics-section">
+      <WorkspaceMilestone stage="time-codes" month={snapshot.month} count={snapshot.schedules.length} />
       <div className="metrics-section__header">
         <div className="metrics-section__title-group">
           <h2 className="metrics-section__title">Time Code Usage By Team</h2>

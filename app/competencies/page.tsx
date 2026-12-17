@@ -4,6 +4,7 @@ import { CompetenciesPanel } from "@/components/competencies-panel";
 import { LoadingPanelFrame, LoadingTable, LoadingToolbarWithActions } from "@/components/workspace-loading";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
 import { getCompetenciesSnapshot } from "@/lib/data";
 import { formatMonthLabel, getCurrentMonthKey } from "@/lib/scheduling";
 
@@ -16,7 +17,7 @@ async function CompetenciesBoard({
   session: Awaited<ReturnType<typeof requireAppSession>>;
   month: string;
 }) {
-  const snapshot = await getCompetenciesSnapshot(month, session);
+  const snapshot = await measureLoader("competencies", session.role, () => getCompetenciesSnapshot(month, session));
   return <CompetenciesPanel snapshot={snapshot} />;
 }
 

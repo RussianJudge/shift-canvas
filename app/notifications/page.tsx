@@ -4,6 +4,7 @@ import { NotificationsPanel } from "@/components/notifications-panel";
 import { LoadingPanelFrame, LoadingTable } from "@/components/workspace-loading";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
 import { getNotificationsForViewer } from "@/lib/data";
 import { getCurrentDateKey } from "@/lib/scheduling";
 
@@ -20,7 +21,7 @@ async function NotificationsBoard({
 }: {
   session: Awaited<ReturnType<typeof requireAppSession>>;
 }) {
-  const notifications = await getNotificationsForViewer(session, { limit: NOTIFICATION_LIMIT });
+  const notifications = await measureLoader("notifications", session.role, () => getNotificationsForViewer(session, { limit: NOTIFICATION_LIMIT }));
 
   return (
     <NotificationsPanel

@@ -1,5 +1,7 @@
 "use client";
 
+import { beginNavigation, navigationTime } from "@/components/workspace-performance";
+
 import { useState, useTransition } from "react";
 
 import { saveScheduleScope } from "@/app/auth-actions";
@@ -49,6 +51,7 @@ export function ScheduleScopeToggle({
   const [saveFailed, setSaveFailed] = useState(false);
 
   function handleChange(next: ScheduleScope) {
+    const tap = navigationTime();
     startTransition(async () => {
       if (onBeforeNavigate) {
         const mayLeave = await onBeforeNavigate();
@@ -61,6 +64,7 @@ export function ScheduleScopeToggle({
       const result = await saveScheduleScope(next);
 
       setSaveFailed(!result.ok);
+      beginNavigation("/schedule", "scope", true, tap);
       window.location.assign(buildScheduleScopeHref({ scope: next, month, schedule }));
     });
   }

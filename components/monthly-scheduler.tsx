@@ -1,5 +1,7 @@
 "use client";
 
+import { beginNavigation, navigationTime, WorkspaceMilestone } from "@/components/workspace-performance";
+
 import type { CSSProperties, ReactNode } from "react";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useTransition, startTransition } from "react";
 import { createPortal } from "react-dom";
@@ -1877,6 +1879,7 @@ export function MonthlyScheduler({
   if (!activeSchedule) {
     return (
       <section className="panel-frame">
+        <WorkspaceMilestone month={currentMonth} count={0} />
         <div className="panel-heading">
           <h1 className="panel-title">Schedule</h1>
         </div>
@@ -2806,6 +2809,7 @@ export function MonthlyScheduler({
     ],
   );
   function navigateToScheduleMonth(nextMonth: string) {
+    const tap = navigationTime();
     startMonthTransition(async () => {
       const savedDrafts = await saveActiveScheduleDrafts({ reason: "navigation" });
 
@@ -2815,6 +2819,7 @@ export function MonthlyScheduler({
 
       persistDraftAssignmentsToStorage(baselineAssignmentsRef.current, draftAssignmentsRef.current);
       setStatusMessage("Changing month");
+      beginNavigation("/schedule", "month", true, tap);
       navigateToScheduleRoute(`/schedule?month=${nextMonth}&schedule=${selectedScheduleId}`);
     });
   }
@@ -3302,6 +3307,9 @@ export function MonthlyScheduler({
       className="panel-frame"
       style={{ "--team-accent": getScheduleAccent(activeSchedule.id) } as CSSProperties}
     >
+      {currentMonth === initialSnapshot.month && (visibleEmployees.length === 0 || virtualRows.length > 0) ? (
+        <WorkspaceMilestone month={currentMonth} count={visibleEmployees.length} />
+      ) : null}
       {autosaveState.status !== "idle" ? (
         <div
           className={`schedule-autosave-modal schedule-autosave-modal--${autosaveState.status}`}

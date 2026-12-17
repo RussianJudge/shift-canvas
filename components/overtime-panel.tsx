@@ -1,5 +1,7 @@
 "use client";
 
+import { beginNavigation, WorkspaceMilestone } from "@/components/workspace-performance";
+
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
@@ -2066,6 +2068,7 @@ export function OvertimePanel({
 
   return (
     <section className="panel-frame">
+      <WorkspaceMilestone month={snapshot.month} count={snapshot.assignments.length} />
       <div className="panel-heading panel-heading--split">
         <h1 className="panel-title">Overtime</h1>
         {availableMonths.length === 0 ? (
@@ -2083,7 +2086,10 @@ export function OvertimePanel({
             value={snapshot.month}
             label="Overtime month"
             availableMonths={availableMonths}
-            onChange={(nextMonth) => router.push(`/overtime?month=${nextMonth}`)}
+            onChange={(nextMonth) => {
+              beginNavigation("/overtime", "month");
+              router.push(`/overtime?month=${nextMonth}`);
+            }}
           />
         </div>
       ) : null}

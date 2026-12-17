@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { measuredFetch } from "@/lib/server-performance";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -23,6 +24,7 @@ export function getSupabaseAdminClient() {
   }
 
   return createClient(supabaseUrl, supabaseServiceRoleKey, {
+    global: { fetch: measuredFetch() },
     auth: {
       persistSession: false,
       autoRefreshToken: false,

@@ -1,16 +1,23 @@
 import {
+  LoadingCardList,
   LoadingMetricsGrid,
-  LoadingMonthNav,
   LoadingPanelFrame,
 } from "@/components/workspace-loading";
 import { formatMonthLabel } from "@/lib/scheduling";
 import type { AppSession } from "@/lib/types";
 
-export function MetricsRouteLoading({ month }: { month: string }) {
+export function WorkspaceRouteLoading({ title }: { title: "Schedule" | "Overtime" | "Metrics" | "Mutuals" }) {
   return (
-    <LoadingPanelFrame title="Metrics" headingAside={<LoadingMonthNav monthLabel={formatMonthLabel(month)} />}>
-      <LoadingMetricsGrid />
-    </LoadingPanelFrame>
+    <div className="shell">
+      <section className="workspace-frame">
+        <aside className="workspace-sidebar" aria-hidden="true" />
+        <main className="workspace-content" aria-busy="true" aria-label={`Loading ${title}`}>
+          <LoadingPanelFrame title={title}>
+            {title === "Metrics" ? <LoadingMetricsGrid /> : <LoadingCardList cards={3} />}
+          </LoadingPanelFrame>
+        </main>
+      </section>
+    </div>
   );
 }
 

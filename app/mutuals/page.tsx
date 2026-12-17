@@ -4,6 +4,7 @@ import { MutualsPanel } from "@/components/mutuals-panel";
 import { LoadingCardList, LoadingMonthNav, LoadingPanelFrame, LoadingToolbarFields } from "@/components/workspace-loading";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
+import { measureLoader } from "@/lib/server-performance";
 import { getMutualsSnapshot } from "@/lib/data";
 import { getCurrentMonthKey } from "@/lib/scheduling";
 
@@ -16,7 +17,7 @@ async function MutualsBoard({
   session: Awaited<ReturnType<typeof requireAppSession>>;
   month: string;
 }) {
-  const snapshot = await getMutualsSnapshot(month, session);
+  const snapshot = await measureLoader("mutuals", session.role, () => getMutualsSnapshot(month, session));
   return <MutualsPanel snapshot={snapshot} viewer={session} />;
 }
 

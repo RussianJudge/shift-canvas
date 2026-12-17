@@ -6,6 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "test:perf": "node --import tsx --test tests/loader-performance.test.ts",
+    "bench:pages": "node --import tsx tests/performance/pages.ts",
+    "build:perf": "NEXT_PUBLIC_SCHWIFTY_PERF=1 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:1 NEXT_PUBLIC_SUPABASE_ANON_KEY=fixture SUPABASE_SERVICE_ROLE_KEY=fixture next build",
     "test": "node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
