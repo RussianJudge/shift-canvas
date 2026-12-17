@@ -12,6 +12,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   cancelTemporaryLoan,
   createTemporaryLoan,
+  loadTemporaryLoanSchedules,
   saveAssignments,
   saveScheduleEmployeeOrder,
   setScheduleSetCompletion,
@@ -49,10 +50,9 @@ import {
 import type { ScheduleWeek } from "@/lib/scheduling";
 import type {
   Competency,
-  Employee,
-  OvertimeClaim,
+  GridEmployee as Employee,
   SaveAssignmentsInput,
-  Schedule,
+  GridSchedule as Schedule,
   SchedulePageSnapshot,
   ShiftKind,
   StoredAssignment,
@@ -358,226 +358,7 @@ function SetCompletionWarningModal({
   );
 }
 
-function TemporaryLoanModal({
-  schedules,
-  competencies,
-  monthDays,
-  defaultTargetScheduleId,
-  onCancel,
-  onSubmit,
-  isSubmitting,
-}: {
-  schedules: Schedule[];
-  competencies: Competency[];
-  monthDays: Array<{ date: string; dayNumber: number; dayName: string; isWeekend: boolean }>;
-  defaultTargetScheduleId: string;
-  onCancel: () => void;
-  onSubmit: (input: { employeeId: string; targetScheduleId: string; competencyId: string; dates: string[] }) => void;
-  isSubmitting: boolean;
-}) {
-  const employees = useMemo(
-    () =>
-      Array.from(
-        new Map(
-          schedules.flatMap((schedule) => schedule.employees.map((employee) => [employee.id, employee] as const)),
-        ).values(),
-      ).sort((left, right) => left.name.localeCompare(right.name)),
-    [schedules],
-  );
-  const [employeeId, setEmployeeId] = useState(employees[0]?.id ?? "");
-  const [targetScheduleId, setTargetScheduleId] = useState(defaultTargetScheduleId);
-  const [competencyId, setCompetencyId] = useState("");
-  const [selectedDates, setSelectedDates] = useState<string[]>([]);
-  const employeeMap = useMemo(() => getEmployeeMap(schedules), [schedules]);
-  const selectedEmployee = employeeMap[employeeId] ?? null;
-  const sourceSchedule = selectedEmployee ? schedules.find((schedule) => schedule.id === selectedEmployee.scheduleId) ?? null : null;
-  const targetSchedule = schedules.find((schedule) => schedule.id === targetScheduleId) ?? null;
-  const qualifiedCompetencies = useMemo(
-    () =>
-      targetSchedule && selectedEmployee
-        ? competencies
-            .filter(
-              (competency) =>
-                targetSchedule.competencyIds.includes(competency.id) &&
-                selectedEmployee.competencyIds.includes(competency.id),
-            )
-            .sort((left, right) => left.code.localeCompare(right.code))
-        : [],
-    [competencies, selectedEmployee, targetSchedule],
-  );
-  const isSameSchedule = Boolean(sourceSchedule && targetSchedule && sourceSchedule.id === targetSchedule.id);
-  const canSubmit =
-    Boolean(selectedEmployee && sourceSchedule && targetSchedule && competencyId && selectedDates.length > 0) &&
-    !isSameSchedule &&
-    !isSubmitting;
-
-  useEffect(() => {
-    if (qualifiedCompetencies.some((competency) => competency.id === competencyId)) {
-      return;
-    }
-
-    setCompetencyId(qualifiedCompetencies[0]?.id ?? "");
-  }, [competencyId, qualifiedCompetencies]);
-
-  useEffect(() => {
-    setSelectedDates((current) =>
-      current.filter((date) => {
-        if (!sourceSchedule || !targetSchedule) {
-          return false;
-        }
-
-        return shiftForDate(sourceSchedule, date) !== "OFF" && shiftForDate(targetSchedule, date) !== "OFF";
-      }),
-    );
-  }, [sourceSchedule, targetSchedule]);
-
-  if (typeof document === "undefined") {
-    return null;
-  }
-
-  return createPortal(
-    <div className="assignment-modal-backdrop" onClick={onCancel}>
-      <section className="assignment-modal temporary-loan-modal" onClick={(event) => event.stopPropagation()}>
-        <div className="assignment-modal__header">
-          <div>
-            <h2 className="assignment-modal__title">Temporary loan</h2>
-            <p className="assignment-modal__context">
-              Loan a worker to another shift for regular worked dates.
-            </p>
-          </div>
-          <button type="button" className="ghost-button" onClick={onCancel} disabled={isSubmitting}>
-            Close
-          </button>
-        </div>
-
-        <div className="modal-form-grid">
-          <label className="field">
-            <span>Worker</span>
-            <select
-              value={employeeId}
-              onChange={(event) => {
-                setEmployeeId(event.target.value);
-                setSelectedDates([]);
-              }}
-              disabled={isSubmitting}
-            >
-              {employees.map((employee) => (
-                <option key={employee.id} value={employee.id}>
-                  {employee.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="field">
-            <span>Target shift</span>
-            <select
-              value={targetScheduleId}
-              onChange={(event) => {
-                setTargetScheduleId(event.target.value);
-                setSelectedDates([]);
-              }}
-              disabled={isSubmitting}
-            >
-              {schedules.map((schedule) => (
-                <option key={schedule.id} value={schedule.id}>
-                  {schedule.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="field">
-            <span>Target competency</span>
-            <select
-              value={competencyId}
-              onChange={(event) => setCompetencyId(event.target.value)}
-              disabled={isSubmitting || qualifiedCompetencies.length === 0}
-            >
-              {qualifiedCompetencies.length > 0 ? (
-                qualifiedCompetencies.map((competency) => (
-                  <option key={competency.id} value={competency.id}>
-                    {competency.code} · {competency.label}
-                  </option>
-                ))
-              ) : (
-                <option value="">No matching competencies</option>
-              )}
-            </select>
-          </label>
-        </div>
-
-        <div className="assignment-modal__group">
-          <span className="assignment-modal__label">Loan dates</span>
-          <div className="temporary-loan-date-grid">
-            {monthDays.map((day) => {
-              const sourceShiftKind = sourceSchedule ? shiftForDate(sourceSchedule, day.date) : "OFF";
-              const targetShiftKind = targetSchedule ? shiftForDate(targetSchedule, day.date) : "OFF";
-              const disabled = sourceShiftKind === "OFF" || targetShiftKind === "OFF" || isSameSchedule;
-              const isSelected = selectedDates.includes(day.date);
-
-              return (
-                <button
-                  key={day.date}
-                  type="button"
-                  className={`temporary-loan-date ${isSelected ? "temporary-loan-date--selected" : ""}`}
-                  disabled={disabled || isSubmitting}
-                  title={
-                    disabled
-                      ? isSameSchedule
-                        ? "Choose a different target shift"
-                        : `Home ${sourceShiftKind.toLowerCase()} · target ${targetShiftKind.toLowerCase()}`
-                      : `${day.dayName} ${day.date}`
-                  }
-                  onClick={() =>
-                    setSelectedDates((current) =>
-                      current.includes(day.date)
-                        ? current.filter((date) => date !== day.date)
-                        : [...current, day.date].sort(),
-                    )
-                  }
-                >
-                  <span>{day.dayName.slice(0, 1)}</span>
-                  <strong>{day.dayNumber}</strong>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <p className="toolbar-status">
-          {isSameSchedule
-            ? "Choose a target shift different from the worker's home shift."
-            : selectedDates.length > 0
-            ? `${selectedDates.length} date${selectedDates.length === 1 ? "" : "s"} selected.`
-            : "Choose one or more regular worked dates."}
-        </p>
-
-        <div className="assignment-modal__footer">
-          <button type="button" className="ghost-button" onClick={onCancel} disabled={isSubmitting}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="primary-button"
-            disabled={!canSubmit}
-            onClick={() =>
-              onSubmit({
-                employeeId,
-                targetScheduleId,
-                competencyId,
-                dates: selectedDates,
-              })
-            }
-          >
-            {isSubmitting ? "Creating..." : "Create loan"}
-          </button>
-        </div>
-      </section>
-    </div>,
-    document.body,
-  );
-}
+const TemporaryLoanModal = dynamic(() => import("@/components/temporary-loan-modal"), { ssr: false });
 
 function CancelTemporaryLoanModal({
   target,
@@ -767,7 +548,7 @@ function buildDisplayEmployeesForSchedule({
     competencyIds: employee.competencyIds,
   }));
 
-  const borrowedRowsByEmployee = snapshot.overtimeClaims
+  const borrowedRowsByEmployee = Object.values(snapshot.claimsByScheduleDateCompetency).flat()
     .filter((claim) => claim.scheduleId === schedule.id && claim.date.slice(0, 7) === currentMonth)
     .reduce<Record<string, DisplayEmployee>>((rows, claim) => {
       const employee = employeeMap[claim.employeeId];
@@ -804,7 +585,11 @@ function buildDisplayEmployeesForSchedule({
    * the target shift, or the cell exists in Supabase but has nowhere to render
    * after a refresh.
    */
-  for (const assignment of snapshot.assignments) {
+  const visitors = snapshot.visitorKeys.flatMap(key => {
+    const cell = parseAssignmentKey(key);
+    return cell ? [{ ...cell, notes: snapshot.assignmentIndex[key].notes }] : [];
+  });
+  for (const assignment of visitors) {
     if (assignment.scheduleId !== schedule.id || assignment.date.slice(0, 7) !== currentMonth) {
       continue;
     }
@@ -863,7 +648,7 @@ function buildDisplayEmployeesForSchedule({
   const borrowedRows = Object.values(borrowedRowsByEmployee).sort((left, right) => left.name.localeCompare(right.name));
 
   const mutualRows = Object.values(
-    snapshot.assignments
+    visitors
       .filter((assignment) => assignment.date.slice(0, 7) === currentMonth)
       .reduce<Record<string, DisplayEmployee>>((rows, assignment) => {
         const parsed = parseMutualAssignmentNote(assignment.notes);
@@ -1499,7 +1284,6 @@ function buildSetAutofillPlan({
 
 export function MonthlyScheduler({
   initialSnapshot,
-  initialScheduleEmployeeOrderBySchedule,
   canEdit,
   canManageSetBuilder,
   canManageSubSchedules,
@@ -1509,7 +1293,6 @@ export function MonthlyScheduler({
   scopeToggle = null,
 }: {
   initialSnapshot: SchedulePageSnapshot;
-  initialScheduleEmployeeOrderBySchedule: Record<string, string[]>;
   canEdit: boolean;
   canManageSetBuilder: boolean;
   /** Workers may not open a sub-schedule, so they get no create or manage entries. */
@@ -1527,6 +1310,7 @@ export function MonthlyScheduler({
     window.location.assign(href);
   }, []);
   const [snapshot, setSnapshot] = useState(initialSnapshot);
+  const initialScheduleEmployeeOrderBySchedule = initialSnapshot.scheduleEmployeeOrderBySchedule;
   const [selectedScheduleId, setSelectedScheduleId] = useState(
     resolveInitialScheduleSelection(initialSnapshot, forcedScheduleId, initialSelectedScheduleId),
   );
@@ -1565,7 +1349,8 @@ export function MonthlyScheduler({
   const [activeSaveCount, setActiveSaveCount] = useState(0);
   const [isUpdatingSetCompletion, startSetCompletionTransition] = useTransition();
   const [isSetCompletionWarningOpen, setIsSetCompletionWarningOpen] = useState(false);
-  const [isTemporaryLoanModalOpen, setIsTemporaryLoanModalOpen] = useState(false);
+  const [loanSchedules, setLoanSchedules] = useState<Schedule[] | null>(null);
+  const [isLoadingLoanSchedules, startLoadingLoanSchedules] = useTransition();
   // The set builder is always mounted (so it never "pops" in) and starts collapsed.
   const [isSetBuilderCollapsed, setIsSetBuilderCollapsed] = useState(true);
   // Filters start collapsed too.
@@ -1630,36 +1415,7 @@ export function MonthlyScheduler({
 
     return index;
   }, [effectiveAssignments]);
-  const overtimeClaimsByScheduleDateCompetency = useMemo(() => {
-    const index: Record<string, OvertimeClaim[]> = {};
-
-    for (const claim of snapshot.overtimeClaims) {
-      if (!claim.scheduleId || !claim.competencyId) {
-        continue;
-      }
-
-      const bucketKey = `${claim.scheduleId}:${claim.date}:${claim.competencyId}`;
-      index[bucketKey] ??= [];
-      index[bucketKey].push(claim);
-    }
-
-    return index;
-  }, [snapshot.overtimeClaims]);
-  const overtimeClaimKeysByScheduleDateCompetency = useMemo(() => {
-    const index: Record<string, Set<string>> = {};
-
-    for (const claim of snapshot.overtimeClaims) {
-      if (!claim.scheduleId || !claim.competencyId) {
-        continue;
-      }
-
-      const bucketKey = `${claim.scheduleId}:${claim.date}:${claim.competencyId}`;
-      index[bucketKey] ??= new Set<string>();
-      index[bucketKey].add(`${claim.employeeId}:${claim.date}:${claim.competencyId}`);
-    }
-
-    return index;
-  }, [snapshot.overtimeClaims]);
+  const overtimeClaimsByScheduleDateCompetency = snapshot.claimsByScheduleDateCompetency;
   const manualEntryTimeCodes = useMemo(
     () => getManualEntryTimeCodes(snapshot.timeCodes),
     [snapshot.timeCodes],
@@ -1762,7 +1518,7 @@ export function MonthlyScheduler({
         let filledOnDate = 0;
         const scheduleDateKey = `${activeSchedule.id}:${day.date}`;
         const claimBucketKey = `${scheduleDateKey}:${competency.id}`;
-        const overtimeClaimKeys = overtimeClaimKeysByScheduleDateCompetency[claimBucketKey];
+        const claims = overtimeClaimsByScheduleDateCompetency[claimBucketKey] ?? [];
 
         for (const { employeeId, selection } of effectiveAssignmentsByScheduleDate[scheduleDateKey] ?? []) {
 
@@ -1772,7 +1528,7 @@ export function MonthlyScheduler({
           // skipped here and counted in the claim loop below, so no double count.
           if (
             selection.competencyId !== competency.id ||
-            overtimeClaimKeys?.has(`${employeeId}:${day.date}:${selection.competencyId}`)
+            claims.some(claim => claim.employeeId === employeeId)
           ) {
             continue;
           }
@@ -1781,7 +1537,7 @@ export function MonthlyScheduler({
           filledOnDate += 1;
         }
 
-        for (const claim of overtimeClaimsByScheduleDateCompetency[claimBucketKey] ?? []) {
+        for (const claim of claims) {
           const claimEmployee = employeeMap[claim.employeeId];
 
           // Any overtime claim covering this competency fills the post — including
@@ -1820,7 +1576,6 @@ export function MonthlyScheduler({
     activeScheduleCompetencies,
     effectiveAssignmentsByScheduleDate,
     employeeMap,
-    overtimeClaimKeysByScheduleDateCompetency,
     overtimeClaimsByScheduleDateCompetency,
     selectedSetDays,
   ]);
@@ -2861,6 +2616,19 @@ export function MonthlyScheduler({
     return saveActiveScheduleDrafts({ reason: "bulk-action" });
   }
 
+  function openTemporaryLoan() {
+    setStatusMessage("Loading loan options...");
+    startLoadingLoanSchedules(async () => {
+      const schedules = await loadTemporaryLoanSchedules().catch(() => null);
+      if (!schedules?.some(team => team.id === activeSchedule.id)) {
+        setStatusMessage("Could not load loan options. Try opening Temporary loan again.");
+        return;
+      }
+      setStatusMessage("");
+      setLoanSchedules(schedules);
+    });
+  }
+
   function handleCreateTemporaryLoan(input: {
     employeeId: string;
     targetScheduleId: string;
@@ -2886,7 +2654,7 @@ export function MonthlyScheduler({
         return;
       }
 
-      setIsTemporaryLoanModalOpen(false);
+      setLoanSchedules(null);
       setSelectedCell(null);
       setEditorCell(null);
       refreshScheduleRoute();
@@ -2999,35 +2767,40 @@ export function MonthlyScheduler({
         return;
       }
 
-      const removedClaims = snapshot.overtimeClaims.filter(
-        (claim): claim is (typeof snapshot.overtimeClaims)[number] & { scheduleId: string } =>
-          claim.scheduleId === activeSchedule.id &&
-          claim.date >= startDate &&
-          claim.date <= endDate,
-      );
-      const removedClaimKeys = new Set(
-        removedClaims.map((claim) => createAssignmentKey(claim.scheduleId, claim.employeeId, claim.date)),
-      );
+      const inSet = (date: string) => date >= startDate && date <= endDate;
+      const removedClaimKeys = new Set<string>();
+      if (!nextIsComplete) {
+        for (const claims of Object.values(snapshot.claimsByScheduleDateCompetency)) {
+          for (const claim of claims) {
+            if (claim.scheduleId === activeSchedule.id && inSet(claim.date)) {
+              removedClaimKeys.add(createAssignmentKey(activeSchedule.id, claim.employeeId, claim.date));
+            }
+          }
+        }
+      }
 
       startTransition(() => {
-        setSnapshot((current) => ({
-          ...current,
-          completedSets: toggleCompletedSetEntries(
-            current.completedSets,
-            activeSchedule.id,
-            startDate,
-            endDate,
-            nextIsComplete,
-          ),
-          overtimeClaims: nextIsComplete
-            ? current.overtimeClaims
-            : current.overtimeClaims.filter(
-                (claim) =>
-                  claim.scheduleId !== activeSchedule.id ||
-                  claim.date < startDate ||
-                  claim.date > endDate,
-              ),
-        }));
+        setSnapshot((current) => {
+          const completedSets = toggleCompletedSetEntries(
+            current.completedSets, activeSchedule.id, startDate, endDate, nextIsComplete,
+          );
+          const claimsByScheduleDateCompetency = { ...current.claimsByScheduleDateCompetency };
+          if (!nextIsComplete) {
+            for (const [key, claims] of Object.entries(claimsByScheduleDateCompetency)) {
+              const first = claims[0];
+              if (first?.scheduleId === activeSchedule.id && inSet(first.date)) {
+                delete claimsByScheduleDateCompetency[key];
+              }
+            }
+          }
+          return {
+            ...current,
+            completedSets,
+            completedSetDateKeys: Array.from(getCompletedSetDatesForMonth(completedSets, activeSchedule.id, monthDays)),
+            claimsByScheduleDateCompetency,
+            visitorKeys: current.visitorKeys.filter(key => !removedClaimKeys.has(key)),
+          };
+        });
 
         if (!nextIsComplete && removedClaimKeys.size > 0) {
           setBaselineAssignments((current) => {
@@ -3471,8 +3244,8 @@ export function MonthlyScheduler({
                 className="schedule-temporary-loan-button"
                 icon={<TemporaryLoanIcon />}
                 label="Temporary loan"
-                onClick={() => setIsTemporaryLoanModalOpen(true)}
-                disabled={isScheduleLocked}
+                onClick={openTemporaryLoan}
+                disabled={isScheduleLocked || isLoadingLoanSchedules}
                 title="Temporary loan"
               />
             ) : null}
@@ -3771,13 +3544,13 @@ export function MonthlyScheduler({
         />
       ) : null}
 
-      {isTemporaryLoanModalOpen ? (
+      {loanSchedules ? (
         <TemporaryLoanModal
-          schedules={snapshot.schedules}
+          schedules={loanSchedules}
           competencies={snapshot.competencies}
           monthDays={monthDays}
           defaultTargetScheduleId={activeSchedule.id}
-          onCancel={() => setIsTemporaryLoanModalOpen(false)}
+          onCancel={() => setLoanSchedules(null)}
           onSubmit={handleCreateTemporaryLoan}
           isSubmitting={isLoanTransition}
         />

@@ -88,3 +88,17 @@ NODE_PATH="$test_dir/node_modules" node --test tests/performance/workspace-sessi
 1. Apply [the additive migration](../supabase/migrations/202612170001_workspace_session.sql) to staging first. Verify service-role-only execution and compare the same test accounts with the reader off and on in separate requests. Include linked/unlinked workers, changed shifts, unassigned staff, demotions, deleted profiles and all three admin scope levels.
 2. Enable server-only `SCHWIFTY_SESSION_RPC=1` on Preview and redeploy. Verify scope changes and one session HTTP request per render. An invalid link or missing profile gives no session; an unavailable RPC fails closed with a server error, not a stale cookie or a sign-in redirect. The default reader remains unchanged while the flag is off.
 3. Only enable in production after applying the migration there and verifying staging parity. To roll back remove the flag and redeploy; leave the additive function in place.
+
+## Phase 2 local comparison
+
+Same synthetic roster, production build, and session RPC as Phase 1. Each scenario uses one warm-up and 20 measured full documents per route. HTTP reads include session and shell. Times are p50 / p75 milliseconds to complete the response, not browser render time. These are decoded document sizes, not compressed network transfers.
+
+| Page | HTTP reads before / after | Decoded bytes before / after | Complete, 0 ms | Complete, +25 ms per read | Phase 1 p75, +25 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| My schedule | 16 / 8 | 201,041 / 65,349 | 10 / 11 | 62 / 64 | 102 |
+| Team | 16 / 15 | 301,770 / 123,914 | 15 / 15 | 93 / 94 | 107 |
+| Sub-schedule | 19 / 12 | 143,211 / 98,475 | 8 / 9 | 61 / 61 | 125 |
+
+The loaders alone used 6 reads in one batch for My schedule, 13 in two batches for Team (including order), and 10 in one batch for Sub-schedule. My schedule read only the linked worker's 15 December assignments plus one November calendar boundary row, not the whole crew's 600 December assignments. Only display days go to the personal view. Team still reads scoped roster data to resolve visitors on the server; it sends only the selected crew and necessary visitors or partners to the grid. The full loan picker loads on demand.
+
+The loopback checks cover both session readers, unauthorized/stale sub links, archived and empty sub-schedules, default shift selection, 2,400 populated All shifts cells, and four print sheets. The loader fixture covers shift ordering, legacy assignment metadata, projections, visitors, and a synthetic Shift 2 June 2-4 Post 13 completion case. Before rollout, verify the live Supabase relationship used by the personal projection query, timing on Vercel and iPhone, and interactive filters, virtualization, loan creation, draft recovery, autosave and failure handling in staging. No Phase 2 migration or environment variable is needed.

@@ -55,7 +55,7 @@ export function AllShiftsGrid({
 
   return (
     <section className="panel-frame">
-      <WorkspaceMilestone month={month} count={snapshot.assignments.length} />
+      <WorkspaceMilestone month={month} count={Object.keys(snapshot.assignmentIndex).length} />
       <div className="scheduler-toolbar">
         <AppDateSelector
           mode="month"

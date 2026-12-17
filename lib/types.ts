@@ -232,22 +232,17 @@ export interface SchedulerSnapshot {
   subScheduleMembers: SubScheduleMember[];
 }
 
-export interface SchedulePageSnapshot
-  extends Pick<
-    SchedulerSnapshot,
-    | "month"
-    | "schedules"
-    | "competencies"
-    | "timeCodes"
-    | "assignments"
-    | "projectedAssignments"
-    | "overtimeClaims"
-    | "completedSets"
-    /* Names for the schedule selector. Already loaded by the reference
-       snapshot, so exposing them adds no query. The page strips them for
-       workers, who may not open a sub-schedule. */
-    | "subSchedules"
-  > {
+export type GridEmployee = Pick<Employee, "id" | "firstName" | "lastName" | "name" | "role" | "scheduleId" | "competencyIds">;
+export type GridSchedule = Pick<Schedule, "id" | "name" | "startDate" | "dayShiftDays" | "nightShiftDays" | "offDays" | "competencyIds"> & {
+  employees: GridEmployee[];
+};
+
+export interface SchedulePageSnapshot extends Pick<SchedulerSnapshot, "month" | "competencies" | "timeCodes" | "completedSets"> {
+  schedules: GridSchedule[];
+  subSchedules: Pick<SubSchedule, "id" | "name" | "isArchived">[];
+  scheduleEmployeeOrderBySchedule: Record<string, string[]>;
+  visitorKeys: string[];
+  claimsByScheduleDateCompetency: Record<string, OvertimeClaim[]>;
   selectedScheduleId: string | null;
   assignmentIndex: Record<string, { competencyId: string | null; timeCodeId: string | null; notes: string | null }>;
   projectedAssignmentIndex: Record<string, StoredAssignment>;

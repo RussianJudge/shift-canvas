@@ -25,9 +25,11 @@ export default async function SchedulePrintPage({
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
   const month = isMonthKey(resolvedSearchParams?.month) ? resolvedSearchParams!.month! : currentMonth;
   const { snapshot, scheduleEmployeeOrderBySchedule } = await measureLoader("schedule.print", session.role, async () => {
-    const snapshot = scopeScheduleSnapshot(await getSchedulerSnapshot(month, session), session);
-    const scheduleEmployeeOrderBySchedule = await getScheduleEmployeeOrder(session);
-    return { snapshot, scheduleEmployeeOrderBySchedule };
+    const [snapshot, scheduleEmployeeOrderBySchedule] = await Promise.all([
+      getSchedulerSnapshot(month, session),
+      getScheduleEmployeeOrder(session),
+    ]);
+    return { snapshot: scopeScheduleSnapshot(snapshot, session), scheduleEmployeeOrderBySchedule };
   });
 
   return (

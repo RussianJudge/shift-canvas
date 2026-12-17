@@ -6,6 +6,7 @@ import { after } from "next/server";
 
 import type {
   AppRole,
+  Employee,
   SchedulerSnapshot,
   ApplyToMutualPostingInput,
   ApproveMutualPostingInput,
@@ -42,6 +43,7 @@ import {
   getLeaderEmployeeIdsForSchedules,
   getNotificationEmailSettings,
   getScheduleReferenceSnapshot,
+  getTemporaryLoanSchedules,
   readMutualSettings,
   readNotificationEmailSubscriptions,
   readNotificationEmailOverrides,
@@ -1607,7 +1609,7 @@ function uniqueSortedDates(dates: string[]) {
 
 /** Resolves what kind of worked shift a schedule has on each requested date. */
 function getWorkedShiftKindsForDates(
-  schedule: NonNullable<ReturnType<typeof getScheduleById>>,
+  schedule: Parameters<typeof shiftForDate>[0],
   dates: string[],
 ) {
   return dates.map((date) => shiftForDate(schedule, date));
@@ -1931,7 +1933,7 @@ export async function saveAssignments(input: SaveAssignmentsInput) {
       }),
     ),
   );
-  const scopedEmployeeMap = scopedSnapshots.reduce<Record<string, ReturnType<typeof getEmployeeMap>[string]>>(
+  const scopedEmployeeMap = scopedSnapshots.reduce<Record<string, Employee>>(
     (map, snapshot) => ({
       ...map,
       ...getEmployeeMap(snapshot.schedules),
@@ -2154,6 +2156,11 @@ export async function saveAssignments(input: SaveAssignmentsInput) {
         : "Assignments saved to Supabase."
       : cleanupResult.message,
   };
+}
+
+export async function loadTemporaryLoanSchedules() {
+  const session = await requireActionRole(["admin", "leader"]);
+  return session ? getTemporaryLoanSchedules(session) : null;
 }
 
 export async function createTemporaryLoan(input: CreateTemporaryLoanInput) {

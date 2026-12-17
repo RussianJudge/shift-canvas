@@ -101,7 +101,13 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
     });
   }
   const offset = Number(params.get("offset") ?? 0);
-  const page = rows.slice(offset, offset + Number(params.get("limit") ?? 1000));
+  const results = table === "sub_schedule_assignments" && params.get("select")?.includes("sub:sub_schedules!")
+    ? rows.flatMap(row => {
+        const sub = tables.sub_schedules.find(s => s.id === row.sub_schedule_id);
+        return sub ? [{ ...row, sub }] : [];
+      })
+    : rows;
+  const page = results.slice(offset, offset + Number(params.get("limit") ?? 1000));
   const range = page.length ? offset + "-" + (offset + page.length - 1) + "/*" : "*/*";
   return { table, page, range };
 }

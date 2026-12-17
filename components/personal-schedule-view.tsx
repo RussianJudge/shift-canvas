@@ -13,7 +13,7 @@ import { PersonalDayStrip } from "@/components/personal-day-strip";
 import { PersonalScheduleEmptyState } from "@/components/personal-schedule-empty-state";
 import { UpcomingAssignments } from "@/components/upcoming-assignments";
 import {
-  buildPersonalMonth,
+  type PersonalDay,
   buildUpcomingAssignments,
   findNextAssignment,
   formatPersonalDate,
@@ -22,37 +22,27 @@ import {
 import { buildScheduleScopeHref } from "@/lib/schedule-scope";
 import { getWeeksForMonth } from "@/lib/scheduling";
 import { useBusinessToday } from "@/lib/use-business-today";
-import type { Competency, StoredAssignment, TimeCode } from "@/lib/types";
 
 /**
  * The signed-in employee's own schedule.
  *
  * Read-only by design: editing stays on the team grid, which owns the drag
- * select, the autosave and the permission checks. This view re-reads the same
- * snapshot rows the grid renders, so a sub-schedule day or a day worked on
- * another crew appears here the moment it appears there.
+ * select, the autosave and the permission checks. Only display days cross
+ * the client boundary, not the team roster or raw assignment rows.
  */
 export function PersonalScheduleView({
-  employeeId,
-  scheduleId,
+  days,
+  status,
   month,
-  assignments,
-  projectedAssignments,
-  competencies,
-  timeCodes,
   location,
   canViewTeam,
   scopeToggle,
   scheduleParam,
   initialToday,
 }: {
-  employeeId: string | null;
-  scheduleId: string;
+  days: PersonalDay[];
+  status: "ready" | "unlinked" | "unassigned";
   month: string;
-  assignments: StoredAssignment[];
-  projectedAssignments: StoredAssignment[];
-  competencies: Competency[];
-  timeCodes: TimeCode[];
   location: string | null;
   canViewTeam: boolean;
   scopeToggle: ReactNode;
@@ -66,22 +56,6 @@ export function PersonalScheduleView({
   // across midnight still moves on.
   const businessToday = useBusinessToday() ?? initialToday;
   const weeks = useMemo(() => getWeeksForMonth(month), [month]);
-  const gridDays = useMemo(() => weeks.flatMap((week) => week.days), [weeks]);
-  const days = useMemo(
-    () =>
-      employeeId
-        ? buildPersonalMonth({
-            employeeId,
-            scheduleId,
-            monthDays: gridDays,
-            assignments,
-            projectedAssignments,
-            competencies,
-            timeCodes,
-          })
-        : [],
-    [assignments, competencies, employeeId, gridDays, projectedAssignments, scheduleId, timeCodes],
-  );
   const daysByDate = useMemo(() => new Map(days.map((day) => [day.date, day])), [days]);
 
   /**
@@ -118,7 +92,7 @@ export function PersonalScheduleView({
 
   return (
     <section className="panel-frame personal-schedule">
-      <WorkspaceMilestone month={month} count={assignments.length} />
+      <WorkspaceMilestone month={month} count={days.length} />
       <header className="personal-schedule__header">
         <div>
           <h1 className="personal-schedule__title">Schedule</h1>
@@ -136,7 +110,7 @@ export function PersonalScheduleView({
         </div>
       </header>
 
-      {employeeId ? (
+      {status === "ready" ? (
         <>
           <div className="personal-schedule__toolbar">
             <AppDateSelector
@@ -216,7 +190,7 @@ export function PersonalScheduleView({
           </div>
         </>
       ) : (
-        <PersonalScheduleEmptyState canViewTeam={canViewTeam} />
+        <PersonalScheduleEmptyState canViewTeam={canViewTeam} unassigned={status === "unassigned"} />
       )}
     </section>
   );

@@ -8,7 +8,7 @@ import type { AppRole } from "@/lib/types";
 
 type Loader =
   | "session" | "admin-options" | "unread-count"
-  | "schedule.mine" | "schedule.team" | "schedule.sub" | "schedule.print"
+  | "schedule.mine" | "schedule.team" | "schedule.sub" | "schedule.all" | "schedule.print"
   | "overtime.picker" | "overtime.future" | "overtime.board" | "mutuals"
   | "metrics.base" | "metrics.overtime" | "metrics.history"
   | "personnel" | "profile" | "competencies" | "schedules" | "time-codes"

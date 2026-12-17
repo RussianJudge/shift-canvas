@@ -3,6 +3,7 @@ import { cache } from "react";
 import { offsetDate } from "@/lib/mobile-calendar";
 import { resolveMobileCrew } from "@/lib/mobile-schedule";
 import { ALL_SCHEDULES_PARAM } from "@/lib/schedule-context";
+import { buildPersonalMonth } from "@/lib/personal-schedule";
 
 import {
   formatEmployeeDisplayName,
@@ -13,13 +14,16 @@ import {
   resolveNotificationAddress,
   type NotificationEmailOverride,
 } from "@/lib/notification-email-address";
-import { buildAwayOvertimeAssignments } from "@/lib/overtime";
+import { buildAwayOvertimeAssignments, parseOvertimeAssignmentNote } from "@/lib/overtime";
+import { parseMutualAssignmentNote } from "@/lib/mutuals";
 import {
   buildAssignmentIndex,
+  createAssignmentKey,
   getCompletedSetDatesForMonth,
   getEmployeeMap,
   getMonthDays,
   getSetAwareDateBounds,
+  getWeeksForMonth,
   shiftMonthKey,
 } from "@/lib/scheduling";
 import {
@@ -37,6 +41,7 @@ import type {
   Competency,
   Employee,
   EmployeeAccount,
+  GridSchedule,
   ManualOvertimePosting,
   MutualShiftApplication,
   MutualShiftPosting,
@@ -1324,7 +1329,7 @@ async function runScheduleReferenceSnapshot(
   month: string,
   session: AppSession | null,
   options: ScheduleReferenceSnapshotOptions,
-) {
+): Promise<SchedulerSnapshot & { scheduleEmployeeOrderBySchedule?: Record<string, string[]> }> {
   const supabase = getDataClient();
 
   if (!supabase) {
@@ -1389,7 +1394,7 @@ async function runScheduleReferenceSnapshot(
           .order("is_archived")
           .order("name")
       : Promise.resolve({ data: [], error: null }),
-    includeSubSchedules
+    includeSubSchedules && assignmentWindow !== "schedule-page"
       ? applySessionScope(
           supabase
             .from("sub_schedule_competencies")
@@ -1439,6 +1444,12 @@ async function runScheduleReferenceSnapshot(
             : getMonthBounds(month);
   const visibleEmployeeIds = scheduleReference.employeeRows.map((employee) => employee.id);
   const selectedScheduleEmployeeIds = scheduleForDataWindow?.employees.map((employee) => employee.id) ?? [];
+  // Use the scoped employees and schedules, not legacy scope columns on
+  // assignment rows (see getSchedulerSnapshot).
+  const assignmentQuery = () => supabase.from("schedule_assignments")
+    .select("employee_id, schedule_id, assignment_date, competency_id, time_code_id, notes, shift_kind")
+    .gte("assignment_date", monthStart)
+    .lte("assignment_date", monthEnd);
 
   // Batch 2 — reads that depend on the resolved employee list / data window.
   const endAssignments = startStage("assignments");
@@ -1448,19 +1459,17 @@ async function runScheduleReferenceSnapshot(
     subScheduleAssignmentsResult,
     overtimeClaimsResult,
     completedSetsResult,
+    scheduleEmployeeOrderBySchedule,
   ] = await Promise.all([
     includeAssignments
       ? visibleEmployeeIds.length > 0
         ? (() => {
-            let query = supabase
-              .from("schedule_assignments")
-              .select("employee_id, schedule_id, assignment_date, competency_id, time_code_id, notes, shift_kind")
-              .in("employee_id", visibleEmployeeIds)
-              .gte("assignment_date", monthStart)
-              .lte("assignment_date", monthEnd);
+            let query = assignmentQuery().in("employee_id", visibleEmployeeIds);
 
             if (resolvedScheduleDataScheduleId) {
               query = query.eq("schedule_id", resolvedScheduleDataScheduleId);
+            } else if (assignmentWindow === "schedule-page") {
+              query = query.in("schedule_id", scheduleReference.schedules.map(team => team.id));
             }
 
             return fetchAllRows<AssignmentRow>(
@@ -1477,13 +1486,9 @@ async function runScheduleReferenceSnapshot(
     // elsewhere never reaches the grid without a second pass.
     includeAwayAssignments && resolvedScheduleDataScheduleId && selectedScheduleEmployeeIds.length > 0
       ? fetchAllRows<AssignmentRow>(
-          supabase
-            .from("schedule_assignments")
-            .select("employee_id, schedule_id, assignment_date, competency_id, time_code_id, notes, shift_kind")
+          assignmentQuery()
             .in("employee_id", selectedScheduleEmployeeIds)
             .neq("schedule_id", resolvedScheduleDataScheduleId)
-            .gte("assignment_date", monthStart)
-            .lte("assignment_date", monthEnd)
             .order("assignment_date")
             .order("employee_id")
             .order("schedule_id", { nullsFirst: false }),
@@ -1552,6 +1557,9 @@ async function runScheduleReferenceSnapshot(
           return query;
         })()
       : Promise.resolve({ data: [], error: null }),
+    scheduleSelection && resolvedScheduleDataScheduleId
+      ? getScheduleEmployeeOrder(session, resolvedScheduleDataScheduleId)
+      : Promise.resolve({}),
   ]);
 
   endAssignments?.();
@@ -1605,7 +1613,7 @@ async function runScheduleReferenceSnapshot(
           subScheduleAssignments: mappedSubScheduleAssignments,
         })
       : [];
-  const allowedAwayIds = mobile ? new Set(scheduleReference.schedules.map(schedule => schedule.id)) : null;
+  const allowedAwayIds = mobile || scheduleSelection ? new Set(scheduleReference.schedules.map(schedule => schedule.id)) : null;
   const awayOvertimeProjections =
     includeProjectedAssignments && scheduleForDataWindow
       ? buildAwayOvertimeAssignments({
@@ -1625,6 +1633,7 @@ async function runScheduleReferenceSnapshot(
   endProjections?.();
   return {
     month,
+    ...(scheduleSelection ? { scheduleEmployeeOrderBySchedule } : {}),
     productionUnits: [],
     competencies: includeCompetencies
       ? mapCompetencies((competenciesResult.data as CompetencyRow[] | null) ?? [])
@@ -1660,6 +1669,93 @@ export async function getMetricsSnapshot(month: string, session?: AppSession | n
   });
 }
 
+/** A personal calendar has no roster, set builder, claims or display order. */
+export async function getPersonalScheduleView(month: string, session: AppSession) {
+  const { employeeId, scheduleId } = session;
+  if (!employeeId) return { status: "unlinked" as const, days: [] };
+  if (!scheduleId || !session.companyId) return { status: "unassigned" as const, days: [] };
+
+  const supabase = getDataClient();
+  if (!supabase) throw new Error("Personal schedule unavailable.");
+  const monthDays = getWeeksForMonth(month).flatMap(week => week.days);
+  const start = monthDays[0].date;
+  const end = monthDays[monthDays.length - 1].date;
+  const [employee, schedules, competencies, codes, assignments, subs] = await Promise.all([
+    applySessionScope(supabase.from("employees").select("id, schedule_id"), session)
+      .eq("id", employeeId).eq("schedule_id", scheduleId).eq("is_active", true).maybeSingle(),
+    applySessionScope(supabase.from("schedules").select("id, name, start_date, day_shift_days, night_shift_days, off_days"), session),
+    applySessionScope(supabase.from("competencies").select("id, code, color_token"), session),
+    applySessionScope(supabase.from("time_codes").select("id, code, label, color_token, work_status"), session),
+    fetchAllRows<AssignmentRow>(
+      supabase.from("schedule_assignments")
+        .select("employee_id, schedule_id, assignment_date, shift_kind, competency_id, time_code_id, notes")
+        .eq("employee_id", employeeId).gte("assignment_date", start).lte("assignment_date", end)
+        .order("assignment_date").order("schedule_id"),
+    ),
+    fetchAllRows<SubScheduleAssignmentRow & { sub: SubScheduleRow }>(
+      applySessionScope(supabase.from("sub_schedule_assignments")
+        .select("id, employee_id, sub_schedule_id, assignment_date, competency_id, time_code_id, notes, company_id, site_id, business_area_id, sub:sub_schedules!sub_schedule_id!inner(id, name, summary_time_code_id, company_id, site_id, business_area_id)"), session)
+        .eq("employee_id", employeeId).gte("assignment_date", start).lte("assignment_date", end)
+        .order("assignment_date").order("sub_schedule_id"),
+    ),
+  ]);
+  if ([employee, schedules, competencies, codes, assignments, subs].some(result => result.error)) {
+    throw new Error("Personal schedule unavailable.");
+  }
+  if (!employee.data) return { status: "unassigned" as const, days: [] };
+  const teams = mapSchedules(schedules.data, buildEmployeesBySchedule([employee.data], []), []);
+  const home = teams.find(team => team.id === scheduleId);
+  if (!home) return { status: "unassigned" as const, days: [] };
+
+  // Fetch the calendar in one batch, then keep the same off-month set tails
+  // the team grid exposes. Do not reinterpret another team's rows as home work.
+  const { monthStart, monthEnd } = getSetAwareDateBounds(month, [home]);
+  const inWindow = (row: { assignment_date: string }) => row.assignment_date >= monthStart && row.assignment_date <= monthEnd;
+  const scheduleNames = Object.fromEntries(teams.map(team => [team.id, team.name]));
+  const rows = mapAssignments(assignments.data.filter(row =>
+    inWindow(row) && row.schedule_id && Object.hasOwn(scheduleNames, row.schedule_id),
+  ));
+  const subRows = subs.data.filter(row => inWindow(row) && row.sub.company_id === row.company_id &&
+    row.sub.site_id === row.site_id && row.sub.business_area_id === row.business_area_id);
+  const subScheduleAssignments = mapSubScheduleAssignments(subRows);
+  const projected = buildProjectedSubScheduleAssignments({
+    schedules: [home],
+    subSchedules: mapSubSchedules(subRows.map(row => row.sub), []),
+    subScheduleAssignments,
+  });
+  const stored = filterAssignmentsShadowedBySubSchedules(
+    rows.filter(row => row.scheduleId === scheduleId), subScheduleAssignments,
+  );
+  const timeCodes = mapTimeCodes(codes.data);
+  const away = buildAwayOvertimeAssignments({
+    schedule: home, awayAssignments: rows, homeAssignments: [...stored, ...projected], scheduleNames, timeCodes,
+  });
+  return {
+    status: "ready" as const,
+    days: buildPersonalMonth({
+      employeeId, scheduleId, monthDays, assignments: stored, projectedAssignments: [...projected, ...away],
+      competencies: mapCompetencies(competencies.data), timeCodes,
+    }),
+  };
+}
+
+function gridSchedule(schedule: Schedule, keep: (employee: Employee) => boolean, includeQualifications: boolean): GridSchedule {
+  const { id, name, startDate, dayShiftDays, nightShiftDays, offDays } = schedule;
+  return {
+    id, name, startDate, dayShiftDays, nightShiftDays, offDays,
+    competencyIds: includeQualifications ? schedule.competencyIds : [],
+    employees: schedule.employees.filter(keep).map(({ id, firstName, lastName, name, role, scheduleId, competencyIds }) =>
+      ({ id, firstName, lastName, name, role, scheduleId, competencyIds })),
+  };
+}
+
+export async function getTemporaryLoanSchedules(session: AppSession) {
+  if (!session.companyId || session.role === "worker") return null;
+  const roster = await getScopedSchedulesWithEmployees(session, { includeEmployeeCompetencies: true });
+  if (!roster || roster.errors.some(([, error]) => error)) return null;
+  return roster.schedules.map(schedule => gridSchedule(schedule, () => true, true));
+}
+
 export const getSchedulePageSnapshot = cache(async function getSchedulePageSnapshot(
   month: string,
   session?: AppSession | null,
@@ -1676,16 +1772,16 @@ export const getSchedulePageSnapshot = cache(async function getSchedulePageSnaps
     employeeId: session?.employeeId ?? null,
   };
   const snapshot = await getScheduleReferenceSnapshot(month, session, {
-    includeEmployeeCompetencies: true,
+    includeEmployeeCompetencies: Boolean(selection),
     includeCompetencies: true,
     includeTimeCodes: true,
     includeSubSchedules: true,
     includeAssignments: true,
     includeSubScheduleAssignments: true,
     includeProjectedAssignments: true,
-    includeAwayAssignments: true,
-    includeOvertimeClaims: true,
-    includeCompletedSets: true,
+    includeAwayAssignments: Boolean(selection),
+    includeOvertimeClaims: Boolean(selection),
+    includeCompletedSets: Boolean(selection),
     assignmentWindow: "schedule-page",
     completedSetWindow: "extended",
     scheduleSelection: selection,
@@ -1705,23 +1801,54 @@ export const getSchedulePageSnapshot = cache(async function getSchedulePageSnaps
   const completedSets = filterScheduleId
     ? snapshot.completedSets.filter((set) => set.scheduleId === filterScheduleId)
     : snapshot.completedSets;
-  const monthDays = getMonthDays(month);
-
-  const view = {
+  const claimsByScheduleDateCompetency: Record<string, OvertimeClaim[]> = {};
+  const needed = new Set<string>();
+  for (const claim of overtimeClaims) {
+    needed.add(claim.employeeId);
+    const bucket = `${claim.scheduleId}:${claim.date}:${claim.competencyId ?? ""}`;
+    (claimsByScheduleDateCompetency[bucket] ??= []).push(claim);
+  }
+  const visitorKeys: string[] = [];
+  if (filterScheduleId) {
+    const home = snapshot.schedules.find(team => team.id === filterScheduleId);
+    const homeIds = new Set(home?.employees.map(employee => employee.id));
+    for (const row of assignments) {
+      if (!homeIds.has(row.employeeId) && row.date.startsWith(month)) {
+        visitorKeys.push(createAssignmentKey(row.scheduleId, row.employeeId, row.date));
+        needed.add(row.employeeId);
+      }
+      // Generated comments can reference partners with no cell on this team.
+      if (row.notes?.startsWith("MUT|")) {
+        const partner = parseMutualAssignmentNote(row.notes).partnerEmployeeId;
+        if (partner) needed.add(partner);
+      } else if (row.notes?.startsWith("OT|")) {
+        const { claimantEmployeeId, swapEmployeeId } = parseOvertimeAssignmentNote(row.notes);
+        if (claimantEmployeeId) needed.add(claimantEmployeeId);
+        if (swapEmployeeId) needed.add(swapEmployeeId);
+      }
+    }
+  }
+  const view: SchedulePageSnapshot = {
     month: snapshot.month,
     selectedScheduleId: resolvedSelectedScheduleId,
-    schedules: snapshot.schedules,
-    subSchedules: snapshot.subSchedules,
+    schedules: snapshot.schedules.map(schedule => gridSchedule(
+      schedule,
+      employee => !selection || schedule.id === filterScheduleId || needed.has(employee.id),
+      schedule.id === filterScheduleId,
+    )),
+    subSchedules: selection && session?.role !== "worker"
+      ? snapshot.subSchedules.map(({ id, name, isArchived }) => ({ id, name, isArchived }))
+      : [],
     competencies: snapshot.competencies,
     timeCodes: snapshot.timeCodes,
-    assignments,
-    projectedAssignments,
-    overtimeClaims,
+    scheduleEmployeeOrderBySchedule: snapshot.scheduleEmployeeOrderBySchedule ?? {},
+    visitorKeys,
+    claimsByScheduleDateCompetency,
     completedSets,
     assignmentIndex: buildAssignmentIndex(assignments),
     projectedAssignmentIndex: buildProjectedAssignmentIndex(projectedAssignments),
     completedSetDateKeys: filterScheduleId
-      ? Array.from(getCompletedSetDatesForMonth(completedSets, filterScheduleId, monthDays))
+      ? Array.from(getCompletedSetDatesForMonth(completedSets, filterScheduleId, getMonthDays(month)))
       : [],
   };
   endShape?.();
@@ -2543,21 +2670,21 @@ export async function getUserSchedulePins(email: string) {
   );
 }
 
-export async function getScheduleEmployeeOrder(session?: AppSession | null) {
+export async function getScheduleEmployeeOrder(session?: AppSession | null, scheduleId?: string) {
   const supabase = getSupabaseAdminClient();
 
   if (!supabase) {
     return {};
   }
 
-  const orderResult = await applySessionScope(
+  const query = applySessionScope(
     supabase
       .from("schedule_employee_order")
-      .select("schedule_id, employee_id, sort_order, company_id, site_id, business_area_id"),
+      .select("schedule_id, employee_id"),
     session,
-  )
-    .order("schedule_id")
-    .order("sort_order");
+  );
+  if (scheduleId) query.eq("schedule_id", scheduleId);
+  const orderResult = await query.order("schedule_id").order("sort_order");
 
   if (orderResult.error) {
     return {};

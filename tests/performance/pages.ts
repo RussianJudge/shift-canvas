@@ -124,11 +124,13 @@ async function main() {
   const log = console.info;
   let calls = 0, dispatched = 0, failures = 0;
   const sessions: number[] = [];
+  const scheduleLoads: string[] = [];
   let adminOptions = 0;
   console.info = (line, ...extra) => {
     if (typeof line !== "string" || !line.startsWith('{"event":"workspace.loader"')) return log(line, ...extra);
     const entry = JSON.parse(line);
     if (entry.loader === "session") sessions.push(entry.calls);
+    if (entry.loader.startsWith("schedule.")) scheduleLoads.push(entry.loader);
     if (entry.loader === "admin-options") adminOptions++;
     calls += entry.calls;
     dispatched += entry.httpRequests;
@@ -151,7 +153,7 @@ async function main() {
       const durations = [], firstBytes = [], bytes = [], requests = [], fetches = [];
       for (let i = 0; i <= samples; i++) {
         calls = dispatched = failures = reads = 0;
-        sessions.length = adminOptions = 0;
+        sessions.length = scheduleLoads.length = adminOptions = 0;
         const start = performance.now();
         const response = await realFetch(origin + path, {
           redirect: "error", headers: { cookie: fixtureCookie(role) }, signal: AbortSignal.timeout(30000),
@@ -166,6 +168,9 @@ async function main() {
         assert.ok(reads > 0, "expected loopback reads");
         assert.equal(failures, 0, name + " failed loader");
         assert.deepEqual(sessions, [rpc ? 1 : 6], name + " session reads");
+        if (path.startsWith("/schedule?")) {
+          assert.deepEqual(scheduleLoads, ["schedule." + (name === "personal" ? "mine" : name)]);
+        }
         assert.equal(adminOptions, role === "admin" ? 1 : 0, name + " admin options");
         assert.equal(body.includes("Viewing Context"), role === "admin", name + " scope controls");
         assert.equal(dispatched, reads, name + " transport count");
@@ -187,9 +192,10 @@ async function main() {
     console.table(report);
     const leader = tables.profiles.find(p => p.role === "leader")!;
     leader.employee_id = leader.schedule_id = null;
-    async function teamPage(schedule = "") {
+    async function teamPage(schedule = "", role: AppRole = "leader") {
+      scheduleLoads.length = 0;
       const response = await realFetch(origin + "/schedule?scope=team&month=" + month + schedule, {
-        headers: { cookie: fixtureCookie("leader") }, signal: AbortSignal.timeout(30000),
+        headers: { cookie: fixtureCookie(role) }, signal: AbortSignal.timeout(30000),
       });
       assert.equal(response.status, 200);
       return response.text();
@@ -197,11 +203,34 @@ async function main() {
     const defaultTeam = await teamPage();
     assert.ok(defaultTeam.includes('class="schedule-switch__trigger-label">601<'), "default to the first visible shift");
     assert.ok(!defaultTeam.includes("All shifts overview"));
+    const forbidden = await teamPage("&schedule=sub%3Asub1", "worker");
+    assert.deepEqual(scheduleLoads, ["schedule.team"]);
+    assert.ok(!forbidden.includes("Fixture sub"));
+    const stale = await teamPage("&schedule=sub%3Aremoved");
+    assert.ok(stale.includes('class="schedule-switch__trigger-label">601<'));
+    const subs = tables.sub_schedules;
+    tables.sub_schedules = [{ ...subs[0], is_archived: true }];
+    const archived = await teamPage("&schedule=sub%3Asub1");
+    assert.deepEqual(scheduleLoads, ["schedule.sub"]);
+    assert.ok(archived.includes("Archived sub-schedules stay visible for history but cannot be edited."));
+    tables.sub_schedules = [];
+    const empty = await teamPage("&schedule=sub%3A");
+    assert.deepEqual(scheduleLoads, ["schedule.sub"]);
+    assert.ok(empty.includes("No sub-schedules yet."));
+    tables.sub_schedules = subs;
     const overview = await teamPage("&schedule=all");
+    assert.deepEqual(scheduleLoads, ["schedule.all"]);
     assert.ok(overview.includes("All shifts overview"));
     assert.equal(overview.match(/class="all-shifts-divider__label"/g)?.length, 4);
     assert.equal(overview.match(/all-shifts-cell [^"]*">\d+</g)?.length, 2400);
-    console.log("Default team and all four populated shifts passed.");
+    scheduleLoads.length = 0;
+    const print = await realFetch(origin + "/schedule/print?month=" + month, {
+      headers: { cookie: fixtureCookie("leader") }, signal: AbortSignal.timeout(30000),
+    });
+    assert.equal(print.status, 200);
+    assert.equal((await print.text()).match(/class="print-schedule-sheet"/g)?.length, 4);
+    assert.deepEqual(scheduleLoads, ["schedule.print"]);
+    console.log("Schedule dispatch, default team, all four populated shifts and print passed.");
     if (rpc) {
       // Block the database rather than comparing wall times. First the neutral
       // shell, then the authenticated nav, must stream without the next result.

@@ -226,6 +226,8 @@ export function needsNightBeforeFirstDayShiftConfirmation(
     : false;
 }
 
+const weekdayFormatter = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" });
+
 /** Returns the visible calendar grid for a single month. */
 export function getMonthDays(monthKey: string): MonthDay[] {
   const [year, month] = monthKey.split("-").map(Number);
@@ -239,10 +241,7 @@ export function getMonthDays(monthKey: string): MonthDay[] {
     return {
       date: isoDate,
       dayNumber: index + 1,
-      dayName: new Intl.DateTimeFormat("en-US", {
-        weekday: "short",
-        timeZone: "UTC",
-      }).format(date),
+      dayName: weekdayFormatter.format(date),
       isWeekend: weekday === 0 || weekday === 6,
     };
   });
@@ -284,7 +283,7 @@ export function getWeeksForMonth(monthKey: string): ScheduleWeek[] {
       return {
         date: isoDate,
         dayNumber: date.getUTCDate(),
-        dayName: new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" }).format(date),
+        dayName: weekdayFormatter.format(date),
         isWeekend: weekday === 0 || weekday === 6,
         isOutsideMonth: isoDate.slice(0, 7) !== monthKey,
       };
@@ -559,7 +558,7 @@ export function parseAssignmentKey(key: string) {
 }
 
 /** Finds one schedule from the current snapshot, falling back to the first entry. */
-export function getScheduleById<T extends { schedules: Schedule[] }>(snapshot: T, scheduleId: string) {
+export function getScheduleById<T extends { id: string }>(snapshot: { schedules: T[] }, scheduleId: string) {
   return snapshot.schedules.find((schedule) => schedule.id === scheduleId) ?? snapshot.schedules[0];
 }
 
@@ -580,8 +579,8 @@ export function getTimeCodeMap(timeCodes: TimeCode[]) {
 }
 
 /** Flattens all shift rosters into a single employee lookup keyed by employee id. */
-export function getEmployeeMap(schedules: Schedule[]) {
-  return schedules.flatMap((schedule) => schedule.employees).reduce<Record<string, Employee>>((map, employee) => {
+export function getEmployeeMap<T extends { id: string }>(schedules: { employees: T[] }[]) {
+  return schedules.flatMap((schedule) => schedule.employees).reduce<Record<string, T>>((map, employee) => {
     map[employee.id] = employee;
     return map;
   }, {});
