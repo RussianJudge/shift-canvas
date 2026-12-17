@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
-import { PatLeaveNotice } from "@/components/pat-leave-notice";
+import { BrandLockup } from "@/components/brand-lockup";
 
 export const metadata: Metadata = {
   title: "Page not found · Schwifty",
@@ -8,11 +9,19 @@ export const metadata: Metadata = {
 
 export default function NotFound() {
   return (
-    <PatLeaveNotice
-      eyebrow="404 · Page not found"
-      title="This page is off on pat leave."
-      actionHref="/"
-      actionLabel="Back to Schwifty"
-    />
+    <main className="auth-home">
+      <section className="auth-home__panel">
+        <div className="auth-home__copy">
+          <BrandLockup size="compact" />
+          <h1 className="auth-home__title">Page not found</h1>
+          <p className="auth-home__subtitle">Check the address or return to Schwifty.</p>
+        </div>
+        <div className="auth-home__actions">
+          <Link href="/" className="ui-button ui-button--primary ui-button--lg">
+            Back to Schwifty
+          </Link>
+        </div>
+      </section>
+    </main>
   );
 }
