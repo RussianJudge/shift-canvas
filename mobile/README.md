@@ -1,0 +1,48 @@
+# Schwifty mobile
+
+This Expo app signs in with the same email and password as the website.
+It displays read-only personal schedules and the current team roster. Pull down
+to refresh. The app also refreshes when it returns to the foreground.
+
+## Enable live sign-in
+
+1. Apply [the mobile session migration](../supabase/migrations/202612160001_mobile_sessions.sql)
+   to the Supabase project used by the website. Deploy the Next.js app including
+   `/api/mobile/session` and `/api/mobile/schedule` to `https://getschwifty.app`.
+2. Sign in with a Schwifty account. The phone stores a revocable 14-day session in
+   SecureStore. Passwords and schedule data are not saved to disk by the app.
+
+The app connects to `https://getschwifty.app` by default. To override it, set
+`EXPO_PUBLIC_API_URL` in `mobile/.env.local` to a trusted origin without a path
+and restart Expo. Never put database credentials or service keys in the app.
+For simulator development, run `npm run dev` at the repository root and use
+`http://localhost:3000` on the iOS simulator or `http://10.0.2.2:3000` on the
+Android emulator in development mode. Physical phones require an HTTPS host.
+An explicit empty override disables sign-in. Development builds also
+offer a separate demo schedule using sample data without any network requests.
+
+## Run locally
+
+From the repository root, install the mobile dependencies once and start Expo.
+
+```sh
+cd mobile
+npm ci
+npx expo login
+npx expo start --go
+```
+
+Sign in to Expo Go with the same account on your phone. Connect the phone and
+computer to the same Wi-Fi network and scan the terminal QR code with the iPhone
+Camera or the Android Expo Go scanner. Keep the terminal open while testing.
+See [Expo's device guide](https://docs.expo.dev/get-started/start-developing/).
+
+Tap a day or an upcoming shift to see its details. The arrows move one week
+at a time. Team shows that day's roster. Accounts without a linked employee
+have no personal assignments.
+
+## Checks
+
+Run `npm run typecheck` and `npx expo export --platform all` from this
+directory. The repository's root `npm test` includes the mobile session, roster,
+date and rotation tests. The mobile and web dependency installs are separate.

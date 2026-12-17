@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { cookies, headers } from "next/headers";
 
+import { loadAccountSession, verifyPassword } from "@/lib/account-session";
 import { canAccessScope } from "@/lib/action-scope";
 import { clearAppSession, getAppSession, getSessionHomePath, setAppSession } from "@/lib/auth";
 import { buildCreateAccountInviteUrl, sendAccountInviteEmail } from "@/lib/email";
@@ -15,7 +16,7 @@ import {
   type ScheduleScope,
 } from "@/lib/schedule-scope";
 import { ROLE_LABELS } from "@/lib/types";
-import type { AppRole, AppSession } from "@/lib/types";
+import type { AppRole } from "@/lib/types";
 
 /** A year: the view someone picks should still be there next season. */
 const SCHEDULE_SCOPE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
@@ -29,27 +30,6 @@ import { getSupabaseAdminClient, getSupabaseServerClient } from "@/lib/supabase"
  * employee, company, site, and business area before writing the signed app
  * cookie handled by `lib/auth.ts`.
  */
-type ProfileRow = {
-  email: string;
-  display_name: string;
-  role: "admin" | "leader" | "worker";
-  schedule_id: string | null;
-  employee_id: string | null;
-  company_id: string;
-  site_id: string;
-  business_area_id: string;
-};
-
-type ScheduleRow = {
-  id: string;
-  name: string;
-};
-
-type NamedScopeRow = {
-  id: string;
-  name: string;
-};
-
 type AuthenticatedUser = {
   id: string;
   email?: string | null;
@@ -264,110 +244,9 @@ async function applyInviteToProfile({
  * drifting into slightly different session/bootstrap behavior.
  */
 async function establishAppSessionForUser(user: AuthenticatedUser) {
-  const supabase = getSupabaseAdminClient();
-
-  if (!supabase) {
-    return {
-      ok: false as const,
-      reason: "auth-unavailable" as const,
-    };
-  }
-
-  const profileResult = await supabase
-    .from("profiles")
-    .select("email, display_name, role, schedule_id, employee_id, company_id, site_id, business_area_id")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (profileResult.error) {
-    return {
-      ok: false as const,
-      reason: "auth-unavailable" as const,
-    };
-  }
-
-  const profile = profileResult.data as ProfileRow | null;
-
-  if (!profile) {
-    return {
-      ok: false as const,
-      reason: "profile-missing" as const,
-    };
-  }
-
-  let scheduleName: string | null = null;
-  let companyName = profile.company_id;
-  let siteName = profile.site_id;
-  let businessAreaName = profile.business_area_id;
-  const session: AppSession = {
-    email: profile.email,
-    role: profile.role,
-    displayName: profile.display_name || profile.email.split("@")[0] || "User",
-    scheduleId: profile.schedule_id,
-    employeeId: profile.employee_id,
-    scheduleName,
-    companyId: profile.company_id,
-    siteId: profile.site_id,
-    businessAreaId: profile.business_area_id,
-    companyName,
-    siteName,
-    businessAreaName,
-    activeSiteId: profile.role === "admin" ? null : profile.site_id,
-    activeBusinessAreaId: profile.role === "admin" ? null : profile.business_area_id,
-  };
-
-  const [scheduleResult, companyResult, siteResult, businessAreaResult] = await Promise.all([
-    profile.schedule_id
-      ? supabase
-          .from("schedules")
-          .select("id, name")
-          .eq("id", profile.schedule_id)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-    supabase
-      .from("companies")
-      .select("id, name")
-      .eq("id", profile.company_id)
-      .maybeSingle(),
-    supabase
-      .from("sites")
-      .select("id, name")
-      .eq("id", profile.site_id)
-      .maybeSingle(),
-    supabase
-      .from("business_areas")
-      .select("id, name")
-      .eq("id", profile.business_area_id)
-      .maybeSingle(),
-  ]);
-
-  if (!scheduleResult.error) {
-    scheduleName = (scheduleResult.data as ScheduleRow | null)?.name ?? null;
-  }
-
-  if (!companyResult.error) {
-    companyName = (companyResult.data as NamedScopeRow | null)?.name ?? companyName;
-  }
-
-  if (!siteResult.error) {
-    siteName = (siteResult.data as NamedScopeRow | null)?.name ?? siteName;
-  }
-
-  if (!businessAreaResult.error) {
-    businessAreaName = (businessAreaResult.data as NamedScopeRow | null)?.name ?? businessAreaName;
-  }
-
-  session.scheduleName = scheduleName;
-  session.companyName = companyName;
-  session.siteName = siteName;
-  session.businessAreaName = businessAreaName;
-
-  await setAppSession(session);
-
-  return {
-    ok: true as const,
-    session,
-  };
+  const result = await loadAccountSession(user.id);
+  if (result.ok) await setAppSession(result.session);
+  return result;
 }
 
 /**
@@ -390,22 +269,12 @@ export async function signIn(formData: FormData) {
     redirect("/sign-in?error=missing-password");
   }
 
-  const authClient = getSupabaseServerClient();
-
-  if (!authClient) {
-    redirect("/sign-in?error=auth-unavailable");
+  const authResult = await verifyPassword(email, password);
+  if (!authResult.ok) {
+    redirect(authResult.reason === "invalid-credentials" ? "/sign-in?error=invalid-credentials" : "/sign-in?error=auth-unavailable");
   }
 
-  const authResult = await authClient.auth.signInWithPassword({
-    email,
-    password,
-  });
-
-  if (authResult.error || !authResult.data.user) {
-    redirect("/sign-in?error=invalid-credentials");
-  }
-
-  const sessionResult = await establishAppSessionForUser(authResult.data.user);
+  const sessionResult = await establishAppSessionForUser(authResult.user);
 
   if (!sessionResult.ok) {
     redirect(

@@ -140,7 +140,7 @@ export function buildUpcomingAssignments({
   fromDate,
   limit = 4,
 }: {
-  days: PersonalDay[];
+  days: Pick<PersonalDay, "date" | "isOutsideMonth" | "code" | "shiftLabel" | "shiftKind" | "colorToken" | "isWorking">[];
   fromDate: string;
   limit?: number;
 }): UpcomingEntry[] {
@@ -153,7 +153,8 @@ export function buildUpcomingAssignments({
 
     const previous = entries[entries.length - 1];
     const isSameRun =
-      previous && previous.code === day.code && previous.endDate === previousDate(day.date);
+      previous && previous.code === day.code && previous.shiftLabel === day.shiftLabel &&
+      previous.endDate === previousDate(day.date);
 
     if (isSameRun) {
       previous.endDate = day.date;

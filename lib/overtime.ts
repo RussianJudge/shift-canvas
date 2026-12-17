@@ -156,12 +156,14 @@ export function buildAwayOvertimeAssignments({
   homeAssignments,
   scheduleNames,
   timeCodes,
+  showWorkedShift = false,
 }: {
   schedule: Schedule;
   awayAssignments: StoredAssignment[];
   homeAssignments: StoredAssignment[];
   scheduleNames: Record<string, string>;
   timeCodes: Pick<TimeCode, "id" | "workStatus">[];
+  showWorkedShift?: boolean;
 }) {
   const nonWorkingTimeCodeIds = new Set(
     timeCodes.filter((timeCode) => timeCode.workStatus === "off").map((timeCode) => timeCode.id),
@@ -205,7 +207,7 @@ export function buildAwayOvertimeAssignments({
       competencyId: null,
       timeCodeId: null,
       notes: null,
-      shiftKind: shiftForDate(schedule, assignment.date),
+      shiftKind: showWorkedShift ? assignment.shiftKind : shiftForDate(schedule, assignment.date),
       companyId: assignment.companyId,
       siteId: assignment.siteId,
       businessAreaId: assignment.businessAreaId,

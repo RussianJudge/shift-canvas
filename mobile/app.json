@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "Schwifty",
+    "slug": "schwifty-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "plugins": [
+      "expo-font",
+      "expo-secure-store"
+    ]
+  }
+}

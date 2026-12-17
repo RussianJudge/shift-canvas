@@ -1,5 +1,7 @@
 import "server-only";
 import { cache } from "react";
+import { offsetDate } from "@/lib/mobile-calendar";
+import { resolveMobileCrew } from "@/lib/mobile-schedule";
 
 import {
   formatEmployeeDisplayName,
@@ -1251,6 +1253,7 @@ export async function getSchedulerSnapshot(month: string, session?: AppSession |
 }
 
 type ScheduleReferenceSnapshotOptions = {
+  mobileWeek?: { start: string; employeeId: string | null; scheduleId: string | null };
   includeEmployeeCompetencies?: boolean;
   includeCompetencies?: boolean;
   includeTimeCodes?: boolean;
@@ -1396,24 +1399,36 @@ async function runScheduleReferenceSnapshot(
   ]);
 
   if (!scheduleReference) {
+    if (options.mobileWeek) throw new Error("Mobile roster unavailable");
     return emptySnapshot(month);
   }
 
-  const resolvedScheduleDataScheduleId =
+  // Do not fall back to someone else's crew for a worker without a home team.
+  // Resolve the current employee from the same scoped roster we render.
+  const mobile = options.mobileWeek;
+  const mobileCrew = mobile && session && resolveMobileCrew(scheduleReference.schedules, { ...mobile, role: session.role });
+  if (mobile && !mobileCrew) {
+    if (scheduleReference.errors.some(([, error]) => error)) throw new Error("Mobile roster unavailable");
+    return emptySnapshot(month);
+  }
+  const resolvedScheduleDataScheduleId = mobileCrew?.id ?? (
     scheduleDataScheduleId === undefined
       ? null
-      : resolvePreferredScheduleId(scheduleReference.schedules, scheduleDataScheduleId, session);
+      : resolvePreferredScheduleId(scheduleReference.schedules, scheduleDataScheduleId, session)
+  );
   const scheduleForDataWindow = resolvedScheduleDataScheduleId
     ? scheduleReference.schedules.find((schedule) => schedule.id === resolvedScheduleDataScheduleId) ?? null
     : null;
   const { monthStart, monthEnd } =
-    assignmentWindow === "extended"
-      ? getExtendedMonthBounds(month)
-      : assignmentWindow === "schedule-page"
-        ? getSetAwareDateBounds(month, scheduleForDataWindow ? [scheduleForDataWindow] : [])
-        : assignmentWindow === "all-schedule-sets"
-          ? getSetAwareDateBounds(month, scheduleReference.schedules)
-          : getMonthBounds(month);
+    mobile
+      ? { monthStart: mobile.start, monthEnd: offsetDate(mobile.start, 20) }
+      : assignmentWindow === "extended"
+        ? getExtendedMonthBounds(month)
+        : assignmentWindow === "schedule-page"
+          ? getSetAwareDateBounds(month, scheduleForDataWindow ? [scheduleForDataWindow] : [])
+          : assignmentWindow === "all-schedule-sets"
+            ? getSetAwareDateBounds(month, scheduleReference.schedules)
+            : getMonthBounds(month);
   const visibleEmployeeIds = scheduleReference.employeeRows.map((employee) => employee.id);
   const selectedScheduleEmployeeIds = scheduleForDataWindow?.employees.map((employee) => employee.id) ?? [];
 
@@ -1530,7 +1545,7 @@ async function runScheduleReferenceSnapshot(
       : Promise.resolve({ data: [], error: null }),
   ]);
 
-  logSnapshotQueryErrors("Schedule reference snapshot", [
+  const queryErrors: Parameters<typeof logSnapshotQueryErrors>[1] = [
     ...(scheduleReference.errors ?? []),
     ["competencies", competenciesResult.error],
     ["time_codes", timeCodesResult.error],
@@ -1542,7 +1557,11 @@ async function runScheduleReferenceSnapshot(
     ["overtime_claims", overtimeClaimsResult.error],
     ["manual_overtime_postings", manualOvertimePostingsResult.error],
     ["completed_sets", completedSetsResult.error],
-  ]);
+  ];
+  logSnapshotQueryErrors("Schedule reference snapshot", queryErrors);
+  if (mobile && queryErrors.some(([, error]) => error)) {
+    throw new Error("Mobile schedule unavailable");
+  }
 
   const assignmentRows = (assignmentsResult.data as AssignmentRow[] | null) ?? [];
   const subScheduleAssignmentRows = (subScheduleAssignmentsResult.data as SubScheduleAssignmentRow[] | null) ?? [];
@@ -1575,11 +1594,14 @@ async function runScheduleReferenceSnapshot(
           subScheduleAssignments: mappedSubScheduleAssignments,
         })
       : [];
+  const allowedAwayIds = mobile ? new Set(scheduleReference.schedules.map(schedule => schedule.id)) : null;
   const awayOvertimeProjections =
     includeProjectedAssignments && scheduleForDataWindow
       ? buildAwayOvertimeAssignments({
           schedule: scheduleForDataWindow,
-          awayAssignments: mapAssignments((awayAssignmentsResult.data as AssignmentRow[] | null) ?? []),
+          awayAssignments: mapAssignments((awayAssignmentsResult.data as AssignmentRow[] | null) ?? [])
+            .filter(row => !allowedAwayIds || allowedAwayIds.has(row.scheduleId)),
+          showWorkedShift: Boolean(mobile),
           // Sub-schedule work occupies the home cell too, so it counts as taken.
           homeAssignments: [...mappedAssignments, ...subScheduleProjections],
           scheduleNames: Object.fromEntries(

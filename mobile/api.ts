@@ -1,0 +1,80 @@
+import * as SecureStore from "expo-secure-store";
+import type { MobileSchedule } from "../lib/mobile-calendar";
+
+const storageKey = "schwifty.mobile.session.v1";
+const configured = (process.env.EXPO_PUBLIC_API_URL ?? "https://getschwifty.app").trim().replace(/\/+$/, "");
+const origin = configured && (/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(configured) ||
+  (__DEV__ && /^http:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2):\d+$/.test(configured)))
+  ? configured : null;
+export const hasApi = Boolean(origin);
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+async function request(path: string, options: RequestInit, controller = new AbortController()) {
+  if (!origin) throw new ApiError("The Schwifty server address is not configured.", 0);
+  const timeout = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const response = await fetch(origin + "/api/mobile/" + path, {
+      ...options, signal: controller.signal, credentials: "omit", redirect: "error",
+    });
+    if (!response.headers.get("content-type")?.includes("application/json")) {
+      throw new ApiError("The Schwifty mobile service isn't available at this address.", 0);
+    }
+    const data = await response.json();
+    if (!response.ok) throw new ApiError(data?.error ?? "Please try again.", response.status);
+    return data;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError("Can't reach Schwifty. Check your connection and try again.", 0);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function restoreSession(): Promise<string | null> {
+  const saved = await SecureStore.getItemAsync(storageKey);
+  if (!saved || !origin) return null;
+  const session = JSON.parse(saved);
+  if (session.origin !== origin || !(Date.parse(session.expiresAt) > Date.now())) return null;
+  return typeof session.token === "string" ? session.token : null;
+}
+
+export function forgetSession() {
+  return SecureStore.deleteItemAsync(storageKey);
+}
+
+export async function login(email: string, password: string): Promise<string> {
+  const { token, expiresAt } = await request("session", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: email.trim(), password }),
+  });
+  if (!token || !(Date.parse(expiresAt) > Date.now())) throw new ApiError("Sign-in failed. Please try again.", 0);
+  try {
+    await SecureStore.setItemAsync(storageKey, JSON.stringify({ token, expiresAt, origin }), {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+    });
+  } catch {
+    void revokeSession(token).catch(() => {});
+    throw new ApiError("Unable to save your session securely. Unlock your device and try again.", 0);
+  }
+  return token;
+}
+
+export async function revokeSession(token: string) {
+  await request("session", { method: "DELETE", headers: { Authorization: "Bearer " + token } });
+}
+
+export async function loadWeek(token: string, start: string, controller: AbortController): Promise<MobileSchedule> {
+  const data = await request("schedule?week=" + start, {
+    headers: { Authorization: "Bearer " + token },
+  }, controller);
+  if (data?.weekStart !== start || !Array.isArray(data.roster) ||
+      (data.personal !== null && data.personal?.length !== 21)) {
+    throw new ApiError("Your schedule could not be loaded. Please try again.", 0);
+  }
+  return data;
+}
