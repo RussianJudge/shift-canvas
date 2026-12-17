@@ -19,51 +19,24 @@ import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
 import { Select, TextInput } from "@/components/ui/field";
 import { Modal } from "@/components/ui/modal";
-import {
-  formatMonthLabel,
-  getEmployeeMap,
-  getMonthDays,
-  shiftForDate,
-} from "@/lib/scheduling";
-import { isMutualExchangeComplete } from "@/lib/mutuals";
+import { getEmployeeMap } from "@/lib/scheduling";
+import { formatMutualDate, getMutualDateWindow, getMutualShiftDates, isMutualExchangeComplete } from "@/lib/mutuals";
 import { useBusinessToday } from "@/lib/use-business-today";
-import type { AppSession, MutualSettings, MutualShiftPosting, MutualsSnapshot, ShiftKind } from "@/lib/types";
-
-function getCurrentUtcMonthKey() {
-  return new Date().toISOString().slice(0, 7);
-}
-
-function getCurrentUtcYearMonthOptions() {
-  const currentYear = Number.parseInt(new Date().toISOString().slice(0, 4), 10);
-
-  return Array.from({ length: 12 }, (_, index) => {
-    const month = `${index + 1}`.padStart(2, "0");
-    return `${currentYear}-${month}`;
-  });
-}
-
-function getCurrentUtcFutureYearMonthOptions() {
-  const currentMonth = getCurrentUtcMonthKey();
-
-  return getCurrentUtcYearMonthOptions().filter((month) => month >= currentMonth);
-}
+import type { AppSession, MutualSettings, MutualShiftPosting, MutualsSnapshot, Schedule, ShiftKind } from "@/lib/types";
 
 function formatYearLabel(monthKey: string) {
   return monthKey.slice(0, 4);
 }
 
-/** Formats a mutual date chip using the short month/day style used throughout the app. */
-function formatShortDate(isoDate: string) {
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  }).format(new Date(`${isoDate}T00:00:00Z`));
-}
+const pickerDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
 /** Turns a shift kind into the one-letter badge shown in mutual date pills. */
 function getShiftBadgeLabel(shiftKind: ShiftKind) {
   return shiftKind === "DAY" ? "D" : shiftKind === "NIGHT" ? "N" : "O";
+}
+
+function formatCardShift(date: string, shiftKind: ShiftKind = "OFF") {
+  return `${formatMutualDate(date)} · ${getShiftBadgeLabel(shiftKind)}`;
 }
 
 /** Human-friendly label used on mutual posting and application status pills. */
@@ -143,7 +116,7 @@ function MutualDateChips({ dates, shiftKinds }: { dates: string[]; shiftKinds: S
 
         return (
           <span key={date} className={`mutual-date-chip mutual-date-chip--${shiftKind.toLowerCase()}`}>
-            {formatShortDate(date)} · {getShiftBadgeLabel(shiftKind)}
+            {formatCardShift(date, shiftKind)}
           </span>
         );
       })}
@@ -262,6 +235,45 @@ function MutualSettingsModal({
   );
 }
 
+function MutualPeriodFields({
+  label,
+  month,
+  dateWindow,
+  onChange,
+}: {
+  label: "Post" | "Offer";
+  month: string;
+  dateWindow: ReturnType<typeof getMutualDateWindow>;
+  onChange: (month: string) => void;
+}) {
+  const year = formatYearLabel(month);
+  const months = Array.from({ length: 12 }, (_, index) => `${year}-${String(index + 1).padStart(2, "0")}`)
+    .filter(key => key <= dateWindow.limit.slice(0, 7));
+  const monthName = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
+
+  return (
+    <>
+      <Select
+        label={`${label} year`}
+        value={year}
+        onChange={event => onChange(dateWindow.resolveMonth(event.target.value + month.slice(4)))}
+      >
+        {dateWindow.years.map(option => <option key={option} value={option}>{option}</option>)}
+      </Select>
+      <Select
+        label={`${label} month`}
+        value={month}
+        hint={`Available through ${formatMutualDate(dateWindow.limit)}`}
+        onChange={event => onChange(event.target.value)}
+      >
+        {months.map(key => (
+          <option key={key} value={key}>{monthName.format(new Date(key + "-01T00:00:00Z"))}</option>
+        ))}
+      </Select>
+    </>
+  );
+}
+
 function MutualDatePicker({
   title,
   dates,
@@ -275,6 +287,7 @@ function MutualDatePicker({
   onToggle: (date: string) => void;
   helper?: string;
 }) {
+  const otherDates = selectedDates.filter(date => !dates.some(entry => entry.date === date));
   return (
     <div className="mutual-picker">
       <div className="mutual-picker__header">
@@ -282,6 +295,7 @@ function MutualDatePicker({
         {helper ? <span>{helper}</span> : null}
       </div>
       <div className="mutual-picker__grid">
+        {!dates.length && <span>No eligible shifts this month.</span>}
         {dates.map((entry) => {
           const isSelected = selectedDates.includes(entry.date);
 
@@ -289,15 +303,35 @@ function MutualDatePicker({
             <button
               key={entry.date}
               type="button"
+              aria-pressed={isSelected}
               className={`mutual-date-pill ${isSelected ? "mutual-date-pill--selected" : ""}`}
               onClick={() => onToggle(entry.date)}
             >
-              <strong>{formatShortDate(entry.date)}</strong>
+              <strong>{pickerDate.format(new Date(entry.date + "T00:00:00Z"))}</strong>
               <span>{getShiftBadgeLabel(entry.shiftKind)}</span>
             </button>
           );
         })}
       </div>
+      {otherDates.length > 0 && (
+        <>
+          <strong>Also selected</strong>
+          <div className="mutual-picker__grid">
+            {otherDates.map(date => (
+              <button
+                type="button"
+                key={date}
+                className="mutual-date-pill mutual-date-pill--selected"
+                aria-label={`Remove ${formatMutualDate(date)}`}
+                onClick={() => onToggle(date)}
+              >
+                <strong>{formatMutualDate(date)}</strong>
+                <span aria-hidden="true">&times;</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -331,28 +365,13 @@ function MutualApplyModal({
   onSubmit: () => void;
   isSubmitting: boolean;
 }) {
-  if (typeof document === "undefined") {
-    return null;
-  }
-
   const employeeMap = getEmployeeMap(snapshot.schedules);
   const employee = employeeMap[selectedEmployeeId];
-  const monthOptions = useMemo(
-    () => getCurrentUtcYearMonthOptions(),
-    [],
-  );
-  const [offerMonth, setOfferMonth] = useState(monthOptions[0] ?? getCurrentUtcMonthKey());
+  const dateWindow = getMutualDateWindow(snapshot.settings.postingHorizonMonths);
+  const [selectedMonth, setSelectedMonth] = useState(posting.dates[0]?.slice(0, 7) ?? posting.month);
+  const offerMonth = dateWindow.resolveMonth(selectedMonth);
   const schedule = employee ? snapshot.schedules.find((entry) => entry.id === employee.scheduleId) ?? null : null;
-  const availableDates =
-    employee && schedule
-      ? getMonthDays(offerMonth)
-          .filter((day) => shiftForDate(schedule, day.date) !== "OFF")
-          .map((day) => ({ date: day.date, shiftKind: shiftForDate(schedule, day.date) }))
-      : [];
-
-  useEffect(() => {
-    setOfferMonth((current) => (monthOptions.includes(current) ? current : monthOptions[0] ?? getCurrentUtcMonthKey()));
-  }, [monthOptions]);
+  const availableDates = schedule ? getMutualShiftDates(schedule, offerMonth, dateWindow.limit) : [];
 
   return (
     <Modal
@@ -399,17 +418,7 @@ function MutualApplyModal({
             </Select>
           )}
 
-          <Select
-            label="Offer month"
-            value={offerMonth}
-            onChange={(event) => setOfferMonth(event.target.value)}
-          >
-            {monthOptions.map((month) => (
-              <option key={month} value={month}>
-                {formatMonthLabel(month)}
-              </option>
-            ))}
-          </Select>
+          <MutualPeriodFields label="Offer" month={offerMonth} dateWindow={dateWindow} onChange={setSelectedMonth} />
         </div>
 
         <MutualDatePicker
@@ -429,13 +438,12 @@ function MutualPostModal({
   allEmployees,
   selectedPostingEmployee,
   selectedPostingEmployeeId,
-  postingMonth,
-  postingMonthOptions,
-  postingShiftDates,
+  initialMonth,
+  horizonMonths,
+  schedule,
   postingDates,
   canPostForOthers,
   onEmployeeChange,
-  onMonthChange,
   onToggleDate,
   onClose,
   onSubmit,
@@ -445,21 +453,21 @@ function MutualPostModal({
   allEmployees: Array<{ id: string; name: string }>;
   selectedPostingEmployee: { name: string; scheduleId: string } | null;
   selectedPostingEmployeeId: string;
-  postingMonth: string;
-  postingMonthOptions: string[];
-  postingShiftDates: Array<{ date: string; shiftKind: ShiftKind }>;
+  initialMonth: string;
+  horizonMonths: number;
+  schedule: Schedule | null;
   postingDates: string[];
   canPostForOthers: boolean;
   onEmployeeChange: (employeeId: string) => void;
-  onMonthChange: (month: string) => void;
   onToggleDate: (date: string) => void;
   onClose: () => void;
   onSubmit: () => void;
   isSubmitting: boolean;
 }) {
-  if (typeof document === "undefined") {
-    return null;
-  }
+  const dateWindow = getMutualDateWindow(horizonMonths);
+  const [selectedMonth, setSelectedMonth] = useState(initialMonth);
+  const postingMonth = dateWindow.resolveMonth(selectedMonth);
+  const postingShiftDates = schedule ? getMutualShiftDates(schedule, postingMonth, dateWindow.limit) : [];
 
   return (
     <Modal
@@ -504,17 +512,7 @@ function MutualPostModal({
             </div>
           )}
 
-          <Select
-            label="Post month"
-            value={postingMonth}
-            onChange={(event) => onMonthChange(event.target.value)}
-          >
-            {postingMonthOptions.map((month) => (
-              <option key={month} value={month}>
-                {formatMonthLabel(month)}
-              </option>
-            ))}
-          </Select>
+          <MutualPeriodFields label="Post" month={postingMonth} dateWindow={dateWindow} onChange={setSelectedMonth} />
         </div>
 
         <MutualDatePicker
@@ -567,7 +565,7 @@ function CancelAcceptedMutualModal({
       <div className="mutual-date-summary">
         {posting.dates.map((date, index) => (
           <span key={date} className="mutual-date-chip">
-            {formatShortDate(date)} · {getShiftBadgeLabel(posting.shiftKinds[index] ?? "OFF")}
+            {formatCardShift(date, posting.shiftKinds[index])}
           </span>
         ))}
       </div>
@@ -618,11 +616,6 @@ export function MutualsPanel({
   const [selectedPostingEmployeeId, setSelectedPostingEmployeeId] = useState(
     canPostForOthers ? allEmployees[0]?.id ?? "" : viewer.employeeId ?? "",
   );
-  const postingMonthOptions = useMemo(
-    () => getCurrentUtcYearMonthOptions(),
-    [],
-  );
-  const [postingMonth, setPostingMonth] = useState(postingMonthOptions[0] ?? getCurrentUtcMonthKey());
   const [postingDates, setPostingDates] = useState<string[]>([]);
   const [isPostModalOpen, setIsPostModalOpen] = useState(false);
   const [applyPostingId, setApplyPostingId] = useState<string | null>(null);
@@ -640,12 +633,6 @@ export function MutualsPanel({
   const selectedPostingSchedule = selectedPostingEmployee
     ? snapshot.schedules.find((entry) => entry.id === selectedPostingEmployee.scheduleId) ?? null
     : null;
-  const postingShiftDates =
-    selectedPostingEmployee && selectedPostingSchedule
-      ? getMonthDays(postingMonth)
-          .filter((day) => shiftForDate(selectedPostingSchedule, day.date) !== "OFF")
-          .map((day) => ({ date: day.date, shiftKind: shiftForDate(selectedPostingSchedule, day.date) }))
-      : [];
   const applyPosting = applyPostingId ? viewSnapshot.postings.find((posting) => posting.id === applyPostingId) ?? null : null;
   const cancelAcceptedPosting = cancelAcceptedPostingId
     ? viewSnapshot.postings.find((posting) => posting.id === cancelAcceptedPostingId) ?? null
@@ -683,12 +670,6 @@ export function MutualsPanel({
     setViewSnapshot(snapshot);
     setViewMonth(snapshot.month);
   }, [snapshot]);
-
-  useEffect(() => {
-    setPostingMonth((current) =>
-      postingMonthOptions.includes(current) ? current : postingMonthOptions[0] ?? getCurrentUtcMonthKey(),
-    );
-  }, [postingMonthOptions]);
 
   useEffect(() => {
     setIsPostModalOpen(false);
@@ -779,7 +760,7 @@ export function MutualsPanel({
       if (result.ok) {
         setPostingDates([]);
         setIsPostModalOpen(false);
-        loadMutualsMonth(viewMonth);
+        loadMutualsMonth(postingDates[0].slice(0, 7));
       }
     });
   }
@@ -864,7 +845,7 @@ export function MutualsPanel({
             <IconButton
               variant="secondary"
               onClick={() => {
-                setDraftSettings(snapshot.settings);
+                setDraftSettings(viewSnapshot.settings);
                 setIsSettingsModalOpen(true);
               }}
               label="Mutual settings"
@@ -928,7 +909,7 @@ export function MutualsPanel({
                               <strong>{application.applicantEmployeeName}</strong>
                               <span>
                                 Shift {application.applicantScheduleName} ·{" "}
-                                {application.dates.map((date, index) => `${formatShortDate(date)} ${getShiftBadgeLabel(application.shiftKinds[index] ?? "OFF")}`).join(", ")}
+                                {application.dates.map((date, index) => formatCardShift(date, application.shiftKinds[index])).join("; ")}
                               </span>
                             </div>
                             <div className="mutual-application-row__actions">
@@ -1343,16 +1324,15 @@ export function MutualsPanel({
           allEmployees={allEmployees}
           selectedPostingEmployee={selectedPostingEmployee}
           selectedPostingEmployeeId={selectedPostingEmployeeId}
-          postingMonth={postingMonth}
-          postingMonthOptions={postingMonthOptions}
-          postingShiftDates={postingShiftDates}
+          initialMonth={viewMonth}
+          horizonMonths={viewSnapshot.settings.postingHorizonMonths}
+          schedule={selectedPostingSchedule}
           postingDates={postingDates}
           canPostForOthers={canPostForOthers}
           onEmployeeChange={(employeeId) => {
             setSelectedPostingEmployeeId(employeeId);
             setPostingDates([]);
           }}
-          onMonthChange={setPostingMonth}
           onToggleDate={togglePostingDate}
           onClose={() => setIsPostModalOpen(false)}
           onSubmit={handleCreatePosting}

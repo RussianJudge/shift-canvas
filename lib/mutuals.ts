@@ -1,5 +1,47 @@
-import { createAssignmentKey } from "@/lib/scheduling";
-import type { ShiftKind } from "@/lib/types";
+import { createAssignmentKey, getMonthDays, shiftForDate } from "@/lib/scheduling";
+import type { Schedule, ShiftKind } from "@/lib/types";
+
+const mutualDate = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+/** Each side of a swap can be in a different year from the board. */
+export function formatMutualDate(isoDate: string) {
+  return mutualDate.format(new Date(`${isoDate}T00:00:00Z`));
+}
+
+/** Shared UTC cutoff for both mutual forms and their server actions. */
+export function getMutualDateLimit(horizonMonths: number, now = new Date()) {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + horizonMonths, now.getUTCDate()))
+    .toISOString()
+    .slice(0, 10);
+}
+
+export function getMutualDateWindow(horizonMonths: number, now = new Date()) {
+  const limit = getMutualDateLimit(horizonMonths, now);
+  const firstYear = now.getUTCFullYear();
+  const lastYear = Number(limit.slice(0, 4));
+  const years = Array.from({ length: lastYear - firstYear + 1 }, (_, i) => String(firstYear + i));
+
+  // Keep earlier months in this year available for back-dated corrections.
+  function resolveMonth(preferred: string) {
+    if (preferred < firstYear + "-01") return now.toISOString().slice(0, 7);
+    return preferred > limit.slice(0, 7) ? limit.slice(0, 7) : preferred;
+  }
+
+  return { limit, years, resolveMonth };
+}
+
+export function getMutualShiftDates(schedule: Schedule, month: string, limit: string) {
+  return getMonthDays(month).flatMap(({ date }) => {
+    if (date > limit) return [];
+    const shiftKind = shiftForDate(schedule, date);
+    return shiftKind === "OFF" ? [] : [{ date, shiftKind }];
+  });
+}
 
 /**
  * Helpers for encoding accepted-mutual schedule rows.

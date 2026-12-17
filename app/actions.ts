@@ -92,6 +92,7 @@ import {
 import { findOvertimeShortfalls, groupShortfallNotices } from "@/lib/overtime-shortfalls";
 import {
   buildAcceptedMutualAssignmentRows,
+  getMutualDateLimit,
   parseMutualAssignmentNote,
   type MutualAssignmentRow,
 } from "@/lib/mutuals";
@@ -177,12 +178,7 @@ function getCurrentUtcYearEndDateKey() {
  * back-dated corrections working exactly as before.
  */
 function getMutualHorizonError(dates: string[], horizonMonths: number, label: string) {
-  const now = new Date();
-  const limitKey = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + horizonMonths, now.getUTCDate()),
-  )
-    .toISOString()
-    .slice(0, 10);
+  const limitKey = getMutualDateLimit(horizonMonths);
 
   if (dates.some((date) => date > limitKey)) {
     return `Mutual ${label} cannot be scheduled more than ${horizonMonths} month${
