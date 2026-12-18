@@ -3,7 +3,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import type { AppRole } from "../../lib/types";
-import { fixtureRead, fixtureSession, makeFixtures, month } from "../performance-fixture";
+import { fixtureMetrics, fixtureRead, fixtureSession, makeFixtures, month } from "../performance-fixture";
 
 const cases: [AppRole, string, string][] = [
   ["worker", "personal", "/schedule?scope=mine&month=" + month],
@@ -42,6 +42,8 @@ async function main() {
   const tables = makeFixtures();
   const rpc = process.env.SCHWIFTY_SESSION_RPC === "1";
   const overtimeRpc = process.env.SCHWIFTY_OVERTIME_MONTHS_RPC === "1";
+  const metricsRpc = process.env.SCHWIFTY_METRICS_RPC === "1";
+  let historyGate: Promise<void> | undefined;
   let futureReads = 0;
   let sessionGate: Promise<void> | undefined;
   let optionsGate: Promise<void> | undefined;
@@ -54,7 +56,8 @@ async function main() {
     if (url.pathname === "/rest/v1/overtime_claims" && url.searchParams.get("assignment_date")?.startsWith("gt.")) {
       futureReads++;
     }
-    if (!sessionRead && !monthsRead && (!url.pathname.startsWith("/rest/v1/") || !["GET", "HEAD"].includes(req.method ?? ""))) {
+    const metricRead = metricsRpc && req.method === "POST" && url.pathname === "/rest/v1/rpc/get_metrics_range_v1";
+    if (!sessionRead && !monthsRead && !metricRead && (!url.pathname.startsWith("/rest/v1/") || !["GET", "HEAD"].includes(req.method ?? ""))) {
       res.writeHead(405).end();
       return;
     }
@@ -63,7 +66,13 @@ async function main() {
       await optionsGate;
     }
     let result;
-    if (monthsRead) {
+    if (metricRead) {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const { p_start, p_end } = JSON.parse(body);
+      if (p_start === "2026-01-01") await historyGate;
+      result = { page: fixtureMetrics(tables, p_start, p_end), range: "0-0/*" };
+    } else if (monthsRead) {
       result = { page: [month], range: "0-0/*" };
     } else if (sessionRead) {
       await sessionGate;
@@ -84,6 +93,7 @@ async function main() {
         range: profile ? "0-0/*" : "*/0",
       };
     } else {
+      if (url.searchParams.get("assignment_date") === "gte.2026-01-01") await historyGate;
       result = fixtureRead(tables, url);
     }
     const { page, range } = result;
@@ -103,6 +113,7 @@ async function main() {
     NEXT_PUBLIC_SUPABASE_ANON_KEY: "fixture", SUPABASE_SERVICE_ROLE_KEY: "fixture",
     SHIFT_CANVAS_SESSION_SECRET: secret, RESEND_API_KEY: "", SCHWIFTY_PERF: "1", SCHWIFTY_MUTUAL_YEAR_RPC: "0",
     SCHWIFTY_OVERTIME_MONTHS_RPC: overtimeRpc ? "1" : "0",
+    SCHWIFTY_METRICS_RPC: metricsRpc ? "1" : "0",
   });
   // Next inlines NEXT_PUBLIC_* at build time. Rewrite only the dedicated
   // benchmark build's sentinel origin and reject non-local fetches entirely.
@@ -178,6 +189,12 @@ async function main() {
         assert.ok(!body.includes("NEXT_REDIRECT") && body.includes("workspace-content"), name + " shell");
         assert.ok(reads > 0, "expected loopback reads");
         assert.equal(failures, 0, name + " failed loader");
+        if (name === "metrics") {
+          assert.doesNotMatch(body, /assignmentHistory|overtimeHistory|qualifiedEmployees|allOvertimePeople/);
+          assert.match(body, /Overtime Incurred By Team/);
+          assert.match(body, /Shift Fragility/);
+          assert.match(body, /Time Code Usage By Team/);
+        }
         if (name === "overtime") {
           assert.equal(futureReads, 0);
           assert.ok(!body.includes("futureOvertimeClaims"));
@@ -285,6 +302,26 @@ async function main() {
     assert.equal((await print.text()).match(/class="print-schedule-sheet"/g)?.length, 4);
     assert.deepEqual(scheduleLoads, ["schedule.print"]);
     console.log("Schedule dispatch, default team, all four populated shifts and print passed.");
+    let release!: () => void;
+    historyGate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const response = await realFetch(origin + "/metrics?month=" + month, {
+        headers: { cookie: fixtureCookie("admin") }, signal: AbortSignal.timeout(10000),
+      });
+      const stream = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      let html = "";
+      while (!html.includes("Competencies By Team") || !html.includes("Fatigue Potential")) {
+        const { done, value } = await stream.read();
+        assert.ok(!done, "Missing independent metrics sections");
+        html += value;
+      }
+      assert.doesNotMatch(html, /Overtime Incurred By Team|Shift Fragility/);
+      release();
+      while (!(await stream.read()).done) { /* drain */ }
+      console.log("Competencies and fatigue streamed before older history.");
+    } finally {
+      release();
+    }
     if (rpc) {
       // Block the database rather than comparing wall times. First the neutral
       // shell, then the authenticated nav, must stream without the next result.

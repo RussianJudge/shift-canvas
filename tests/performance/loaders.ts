@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import * as data from "../../lib/data";
 import { isCompletedSetCoveringDates, needsNightBeforeFirstDayShiftConfirmation } from "../../lib/scheduling";
 import { measureLoader } from "../../lib/server-performance";
-import { fixtureRead, fixtureSession, makeFixtures, month, today } from "../performance-fixture";
+import { fixtureMetrics, fixtureRead, fixtureSession, makeFixtures, month, today } from "../performance-fixture";
+import { loadMetricSections } from "../../lib/metrics-data";
 
 const worker = fixtureSession();
 const leader = fixtureSession("leader");
@@ -24,6 +25,14 @@ globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     assert.equal(url.origin, "https://fixture.invalid");
     const { table, page, range } = fixtureRead(tables, url);
+    let metricResult: ReturnType<typeof fixtureMetrics> | undefined;
+    if (table === "get_metrics_range_v1") {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.p_email, leader.email);
+      assert.equal(body.p_active_site_id, "site");
+      assert.equal(body.p_active_business_area_id, "area");
+      metricResult = fixtureMetrics(tables, body.p_start, body.p_end);
+    }
     if (table === "get_overtime_months_v1") {
       assert.equal(init?.method, "POST");
       assert.deepEqual(JSON.parse(String(init?.body)), {
@@ -65,7 +74,7 @@ globalThis.fetch = async (input, init) => {
         table, deliver: () => resolve(Response.json(table === "get_mutual_year_v1" ? {
           postingRows: tables.mutual_shift_postings, postingDates: tables.mutual_shift_posting_dates,
           applications: tables.mutual_shift_applications, applicationDates: tables.mutual_shift_application_dates,
-        } : table === "get_overtime_months_v1" ? [month] : page, { headers: { "content-range": range } })),
+        } : table === "get_overtime_months_v1" ? [month] : metricResult ?? page, { headers: { "content-range": range } })),
       });
     });
   } catch (error) {
@@ -150,16 +159,38 @@ async function main() {
   tables = makeFixtures();
   await budget("admin-options", 2, 1, () => data.getAdminScopeOptions(admin));
 
-  const metrics = () => Promise.all([
-    data.getMetricsSnapshot(month, leader),
-    data.getMetricsOvertimeHistory(today, leader),
-    data.getMetricsAssignmentHistory(today, leader),
-  ]);
-  const [, , history] = await budget("metrics", 24, 11, metrics);
-  assert.equal(history.length, 10500);
+  const metrics = async () => {
+    const sections = loadMetricSections(month, leader);
+    return Promise.all([sections.competencies, sections.overtime, sections.fatigue, sections.timeCodes]);
+  };
+  const cards = await budget("metrics", 21, 3, metrics);
+  assert.equal(cards[1].summary.ytd.length, 4);
+  assert.ok(cards[1].summary.ytd.every(card => card.overtimeShifts > 0));
+  assert.doesNotMatch(JSON.stringify(cards), /assignmentHistory|overtimeHistory|qualifiedEmployees|allOvertimePeople|competencyIds/);
+  process.env.SCHWIFTY_METRICS_RPC = "1";
+  assert.deepEqual(await budget("metrics grouped", 7, 1, metrics), cards);
+  process.env.SCHWIFTY_METRICS_RPC = "0";
+  const history = () => data.getMetricsRange("2026-01-01", today, leader);
+  assert.equal((await history()).main.length, 10500);
+  await assert.rejects(data.getMetricsRange("2026-01-01", today, worker));
+  const reference = await data.getMetricsReference(month, leader);
+  const date = "2026-12-14";
+  const projection = data.projectMetricsHistory(reference.homes, {
+    main: ["emp0", "emp1"].map(employeeId => ({
+      employeeId, date, scheduleId: "team0", competencyId: "comp0", timeCodeId: null,
+    })),
+    sub: [
+      { employeeId: "emp0", date, subScheduleId: "sub1", code: "work", notes: "MUT|" },
+      { employeeId: "emp1", date, subScheduleId: "missing", code: null },
+    ],
+    claims: [],
+  });
+  assert.deepEqual(projection.assignments, [{
+    employeeId: "emp0", date, scheduleId: "team0", competencyId: null, timeCodeId: "work", notes: "MUT|",
+  }]);
   for (const count of [1000, 1001]) {
     tables = makeFixtures(count);
-    const rows = await budget("history " + count, 8, 2, () => data.getMetricsAssignmentHistory(today, leader));
+    const { main: rows } = await budget("history " + count, 4, 2, history);
     assert.equal(rows.length, count);
     assert.equal(new Set(rows.map(row => row.employeeId + row.date)).size, count);
   }
@@ -169,7 +200,7 @@ async function main() {
   console.info = line => logs.push(line);
   try {
     await Promise.all([
-      measureLoader("metrics.history", leader.role, () => data.getMetricsAssignmentHistory(today, leader)),
+      measureLoader("metrics.history", leader.role, history),
       measureLoader("schedule.team", worker.role, schedule),
     ]);
     await assert.rejects(measureLoader("profile", worker.role, async () => {
@@ -186,7 +217,7 @@ async function main() {
   const historyTiming = records.find(row => row.loader === "metrics.history");
   assert.equal(historyTiming.reads.schedule_assignments.rows, 1001);
   assert.equal(historyTiming.reads.schedule_assignments.pages, 2);
-  assert.equal(historyTiming.calls, 8);
+  assert.equal(historyTiming.calls, 4);
   assert.equal(records.find(row => row.loader === "schedule.team").calls, 13);
   assert.equal(records.find(row => row.loader === "profile").completed, false);
   console.log("baseline passed");

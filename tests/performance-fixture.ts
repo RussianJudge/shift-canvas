@@ -59,7 +59,7 @@ export function makeFixtures(historyRows = 10500) {
         assignment_date: new Date(Date.UTC(2026, 11, 15 - daysBack)).toISOString().slice(0, 10),
         competency_id: competencies[i % 20].id, time_code_id: null, shift_kind: "DAY", notes: null,
       };
-    }).reverse(),
+    }).sort((a, b) => a.assignment_date.localeCompare(b.assignment_date) || a.employee_id.localeCompare(b.employee_id)),
     completed_sets: [{ ...scope, schedule_id: "team0", month_key: month, start_date: "2026-12-01", end_date: "2026-12-06" }],
     sub_schedules: [{ ...scope, id: "sub1", name: "Fixture sub", is_archived: false }],
     mutual_shift_postings: [{
@@ -89,7 +89,7 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
   };
   for (const [key, condition] of params) {
     if (["select", "order", "offset", "limit"].includes(key)) continue;
-    if (key.startsWith("shift.") || key.startsWith("qualifications.")) continue;
+    if (key.startsWith("shift.") || key.startsWith("qualifications.") || key.startsWith("sub.")) continue;
     const dot = condition.indexOf(".");
     const value = condition.slice(dot + 1);
     const values = new Set(value.slice(1, -1).split(","));
@@ -135,6 +135,20 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
     });
   }
   const page = results.slice(offset, offset + Number(params.get("limit") ?? 1000));
-  const range = page.length ? offset + "-" + (offset + page.length - 1) + "/*" : "*/*";
+  const range = (page.length ? offset + "-" + (offset + page.length - 1) : "*") + "/" + results.length;
   return { table, page, range };
+}
+
+// The large loopback fixture has only uniform main assignments. SQL scope,
+// projections, claims and markers are exercised separately in metrics-range.cjs.
+export function fixtureMetrics(tables: ReturnType<typeof makeFixtures>, start: string, end: string) {
+  const groups = new Map<string, [string, string, string, null, null, number[]]>();
+  for (const row of tables.schedule_assignments) {
+    const date = String(row.assignment_date);
+    if (date < start || date > end) continue;
+    const key = String(row.employee_id);
+    if (!groups.has(key)) groups.set(key, [key, String(row.schedule_id), String(row.competency_id), null, null, []]);
+    groups.get(key)![5].push((Date.parse(date) - Date.parse(start)) / 86400000);
+  }
+  return { main: [...groups.values()], sub: [], claims: [] };
 }

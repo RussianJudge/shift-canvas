@@ -1,8 +1,9 @@
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
 
 import {
   MetricsCompetenciesSection,
   MetricsFatigueSection,
+  MetricsSectionError,
   MetricsFragilitySection,
   MetricsOvertimeSection,
   MetricsPageFrame,
@@ -11,115 +12,21 @@ import {
 import { LoadingMetricsSection } from "@/components/workspace-loading";
 import { WorkspaceShellFrame } from "@/components/workspace-shell-frame";
 import { requireAppSession } from "@/lib/auth";
-import { measureLoader } from "@/lib/server-performance";
-import { getMetricsAssignmentHistory, getMetricsOvertimeHistory, getMetricsSnapshot } from "@/lib/data";
+import { isMetricsMonth } from "@/lib/metrics";
+import { loadMetricSections } from "@/lib/metrics-data";
 import { getCurrentMonthKey } from "@/lib/scheduling";
 
 export const dynamic = "force-dynamic";
 
-/** Accepts only canonical `YYYY-MM` month keys from the URL. */
-function resolveMetricsMonth(month: string | undefined, fallbackMonth: string) {
-  return month && /^\d{4}-\d{2}$/.test(month) ? month : fallbackMonth;
-}
-
-/** Returns the last calendar day inside the selected metrics month. */
-function getMonthEndDateKey(month: string) {
-  const [year, monthNumber] = month.split("-").map(Number);
-  const monthEnd = new Date(Date.UTC(year, monthNumber, 0));
-  return monthEnd.toISOString().slice(0, 10);
-}
-
-async function MetricsCompetenciesSectionContent({
-  snapshotPromise,
-}: {
-  snapshotPromise: ReturnType<typeof getMetricsSnapshot>;
-}) {
-  const snapshot = await snapshotPromise;
-  return <MetricsCompetenciesSection snapshot={snapshot} />;
-}
-
-async function MetricsOvertimeSectionContent({
-  snapshotPromise,
-  overtimeHistoryPromise,
-  assignmentHistoryPromise,
-}: {
-  snapshotPromise: ReturnType<typeof getMetricsSnapshot>;
-  overtimeHistoryPromise: ReturnType<typeof getMetricsOvertimeHistory>;
-  assignmentHistoryPromise: ReturnType<typeof getMetricsAssignmentHistory>;
-}) {
-  const [snapshot, overtimeHistory, assignmentHistory] = await Promise.all([
-    snapshotPromise,
-    overtimeHistoryPromise,
-    assignmentHistoryPromise,
-  ]);
-
-  return (
-    <MetricsOvertimeSection
-      snapshot={snapshot}
-      overtimeHistory={overtimeHistory}
-      assignmentHistory={assignmentHistory}
-    />
-  );
-}
-
-async function MetricsFatigueSectionContent({
-  snapshotPromise,
-  overtimeHistoryPromise,
-  assignmentHistoryPromise,
-}: {
-  snapshotPromise: ReturnType<typeof getMetricsSnapshot>;
-  overtimeHistoryPromise: ReturnType<typeof getMetricsOvertimeHistory>;
-  assignmentHistoryPromise: ReturnType<typeof getMetricsAssignmentHistory>;
-}) {
-  const [snapshot, overtimeHistory, assignmentHistory] = await Promise.all([
-    snapshotPromise,
-    overtimeHistoryPromise,
-    assignmentHistoryPromise,
-  ]);
-
-  return (
-    <MetricsFatigueSection
-      snapshot={snapshot}
-      overtimeHistory={overtimeHistory}
-      assignmentHistory={assignmentHistory}
-    />
-  );
-}
-
-async function MetricsFragilitySectionContent({
-  snapshotPromise,
-  overtimeHistoryPromise,
-  assignmentHistoryPromise,
-}: {
-  snapshotPromise: ReturnType<typeof getMetricsSnapshot>;
-  overtimeHistoryPromise: ReturnType<typeof getMetricsOvertimeHistory>;
-  assignmentHistoryPromise: ReturnType<typeof getMetricsAssignmentHistory>;
-}) {
-  const [snapshot, overtimeHistory, assignmentHistory] = await Promise.all([
-    snapshotPromise,
-    overtimeHistoryPromise,
-    assignmentHistoryPromise,
-  ]);
-
-  return (
-    <MetricsFragilitySection
-      snapshot={snapshot}
-      overtimeHistory={overtimeHistory}
-      assignmentHistory={assignmentHistory}
-    />
-  );
-}
-
-async function MetricsTimeCodeSectionContent({
-  snapshotPromise,
-  assignmentHistoryPromise,
-}: {
-  snapshotPromise: ReturnType<typeof getMetricsSnapshot>;
-  assignmentHistoryPromise: ReturnType<typeof getMetricsAssignmentHistory>;
-}) {
-  const [snapshot, assignmentHistory] = await Promise.all([snapshotPromise, assignmentHistoryPromise]);
-
-  return <MetricsTimeCodeSection snapshot={snapshot} assignmentHistory={assignmentHistory} />;
+// Attach rejection handlers when reads start, even if the workspace shell
+// hasn't finished rendering. Never turn a failed report into a zero count.
+async function section<T>(title: string, result: Promise<T>, render: (props: T) => ReactNode) {
+  try {
+    return render(await result);
+  } catch {
+    console.error("Metrics section unavailable:", title);
+    return <MetricsSectionError title={title} />;
+  }
 }
 
 export default async function MetricsPage({
@@ -128,50 +35,31 @@ export default async function MetricsPage({
   searchParams?: Promise<{ month?: string }>;
 }) {
   const session = await requireAppSession(["admin", "leader"]);
-  const currentMonth = getCurrentMonthKey("America/Edmonton");
-  const resolvedSearchParams = searchParams ? await searchParams : undefined;
-  const month = resolveMetricsMonth(resolvedSearchParams?.month, currentMonth);
-  const metricsHistoryEnd = getMonthEndDateKey(month);
-  const snapshotPromise = measureLoader("metrics.base", session.role, () => getMetricsSnapshot(month, session));
-  const overtimeHistoryPromise = measureLoader("metrics.overtime", session.role, () =>
-    getMetricsOvertimeHistory(metricsHistoryEnd, session),
-  );
-  const assignmentHistoryPromise = measureLoader("metrics.history", session.role, () =>
-    getMetricsAssignmentHistory(metricsHistoryEnd, session),
-  );
+  const requested = (await searchParams)?.month;
+  const month = isMetricsMonth(requested) ? requested : getCurrentMonthKey("America/Edmonton");
+  const scope = JSON.stringify([
+    session.role, session.companyId, session.siteId, session.businessAreaId,
+    session.activeSiteId, session.activeBusinessAreaId,
+  ]);
+  const { competencies, overtime, fatigue, timeCodes } = loadMetricSections(month, session);
 
   return (
     <WorkspaceShellFrame viewer={session}>
-      <MetricsPageFrame month={month}>
+      <MetricsPageFrame key={scope} month={month}>
         <Suspense fallback={<LoadingMetricsSection showWindowToggle={false} />}>
-          <MetricsCompetenciesSectionContent snapshotPromise={snapshotPromise} />
+          {section("Competencies By Team", competencies, props => <MetricsCompetenciesSection {...props} />)}
         </Suspense>
         <Suspense fallback={<LoadingMetricsSection />}>
-          <MetricsOvertimeSectionContent
-            snapshotPromise={snapshotPromise}
-            overtimeHistoryPromise={overtimeHistoryPromise}
-            assignmentHistoryPromise={assignmentHistoryPromise}
-          />
+          {section("Overtime Incurred By Team", overtime, props => <MetricsOvertimeSection {...props} />)}
         </Suspense>
         <Suspense fallback={<LoadingMetricsSection showWindowToggle={false} />}>
-          <MetricsFatigueSectionContent
-            snapshotPromise={snapshotPromise}
-            overtimeHistoryPromise={overtimeHistoryPromise}
-            assignmentHistoryPromise={assignmentHistoryPromise}
-          />
+          {section("Fatigue Potential", fatigue, props => <MetricsFatigueSection {...props} />)}
         </Suspense>
         <Suspense fallback={<LoadingMetricsSection />}>
-          <MetricsFragilitySectionContent
-            snapshotPromise={snapshotPromise}
-            overtimeHistoryPromise={overtimeHistoryPromise}
-            assignmentHistoryPromise={assignmentHistoryPromise}
-          />
+          {section("Shift Fragility", overtime, props => <MetricsFragilitySection {...props} />)}
         </Suspense>
-        <Suspense fallback={<LoadingMetricsSection showInlineField={true} />}>
-          <MetricsTimeCodeSectionContent
-            snapshotPromise={snapshotPromise}
-            assignmentHistoryPromise={assignmentHistoryPromise}
-          />
+        <Suspense fallback={<LoadingMetricsSection showInlineField />}>
+          {section("Time Code Usage By Team", timeCodes, props => <MetricsTimeCodeSection {...props} />)}
         </Suspense>
       </MetricsPageFrame>
     </WorkspaceShellFrame>

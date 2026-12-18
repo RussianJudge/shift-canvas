@@ -33,6 +33,8 @@ import {
 } from "@/lib/sub-schedules";
 import { getSupabaseAdminClient } from "@/lib/supabase";
 import { measureLoader, startStage } from "@/lib/server-performance";
+import type { MetricCell, MetricClaim, MetricsHistory } from "@/lib/metrics-summary";
+import { shiftDateKey } from "@/lib/metrics";
 import type {
   AppRole,
   AppSession,
@@ -590,10 +592,6 @@ function getYearBounds(month: string) {
     yearStart: `${year}-01-01`,
     yearEnd: `${year}-12-31`,
   };
-}
-
-function getYearStart(dateKey: string) {
-  return `${dateKey.slice(0, 4)}-01-01`;
 }
 
 /** Expands a month into the previous/current/next query window for cross-month sets. */
@@ -1696,13 +1694,46 @@ async function runScheduleReferenceSnapshot(
   };
 }
 
-export async function getMetricsSnapshot(month: string, session?: AppSession | null) {
-  return getScheduleReferenceSnapshot(month, session, {
-    includeEmployeeCompetencies: true,
-    includeCompetencies: true,
-    includeTimeCodes: true,
-    includeSubSchedules: false,
+function metricsClient(session: AppSession) {
+  const db = getDataClient();
+  if (!db || !session.companyId || (session.role !== "admin" && session.role !== "leader")) {
+    throw new Error("Metrics unavailable.");
+  }
+  return db;
+}
+
+export async function getMetricsReference(month: string, session: AppSession) {
+  const db = metricsClient(session);
+  const [teams, people, links, posts, codes] = await Promise.all([
+    fetchAllRows<ScheduleRow>(applySessionScope(db.from("schedules")
+      .select("id, name, start_date, day_shift_days, night_shift_days, off_days, is_active"), session)
+      .order("name").order("id")),
+    fetchAllRows<EmployeeRow & { is_active: boolean }>(applySessionScope(db.from("employees")
+      .select("id, schedule_id, first_name, last_name, role_title, is_active"), session)
+      .order("last_name").order("first_name").order("id")),
+    fetchAllRows<EmployeeCompetencyRow>(applySessionScope(db.from("employee_competencies")
+      .select("employee_id, competency_id"), session).order("employee_id").order("competency_id")),
+    fetchAllRows<CompetencyRow>(applySessionScope(db.from("competencies")
+      .select("id, code, label, color_token, required_staff"), session).order("code").order("id")),
+    fetchAllRows<TimeCodeRow>(applySessionScope(db.from("time_codes")
+      .select("id, code, label, color_token, usage_mode, work_status"), session).order("code").order("id")),
+  ]);
+  if (teams.error || people.error || links.error || posts.error || codes.error) {
+    throw new Error("Could not load metrics roster.");
+  }
+  const active = buildEmployeesBySchedule(people.data.filter(person => person.is_active), links.data);
+  const snapshot = emptySnapshot(month, {
+    schedules: mapSchedules(teams.data, active, []),
+    competencies: mapCompetencies(posts.data),
+    timeCodes: mapTimeCodes(codes.data),
   });
+  // Historical projections include former staff even though the roster does not.
+  const teamIds = new Set(teams.data.map(team => team.id));
+  const homes = new Map<string, string>();
+  for (const person of people.data) {
+    if (person.schedule_id && teamIds.has(person.schedule_id)) homes.set(person.id, person.schedule_id);
+  }
+  return { snapshot, homes };
 }
 
 /** A personal calendar has no roster, set builder, claims or display order. */
@@ -2144,151 +2175,121 @@ export async function getSubSchedulesSnapshot(month: string, session?: AppSessio
   });
 }
 
-export async function getMetricsOvertimeHistory(today: string, session?: AppSession | null) {
-  const supabase = getDataClient();
+type MetricProjection = Pick<MetricCell, "employeeId" | "date" | "notes"> & {
+  subScheduleId: string;
+  code: string | null;
+};
+type MetricRows = { main: MetricCell[]; sub: MetricProjection[]; claims: MetricClaim[] };
+type MetricRangeResult = {
+  main: [string, string, string | null, string | null, string | null, number[]][];
+  sub: [string, string, string | null, string | null, number[]][];
+  claims: [string, string | null, string | null, string][];
+};
 
-  if (!supabase) {
-    console.error("Metrics overtime history unavailable: SUPABASE_SERVICE_ROLE_KEY is missing or invalid.");
-    return [];
+function expandMetricRows(start: string, data: MetricRangeResult): MetricRows {
+  const dates = new Map<number, string>();
+  function date(day: number) {
+    if (!dates.has(day)) dates.set(day, shiftDateKey(start, day));
+    return dates.get(day)!;
   }
-
-  const result = await fetchAllRows<OvertimeClaimRow>(
-    applySessionScope(
-      supabase
-      .from("overtime_claims")
-      .select("id, schedule_id, sub_schedule_id, employee_id, competency_id, time_code_id, assignment_date, manual_posting_id"),
-      session,
-    )
-      .gte("assignment_date", getYearStart(today))
-      .lte("assignment_date", today)
-      .order("assignment_date")
-      .order("id"),
+  const main = data.main.flatMap(([employeeId, scheduleId, competencyId, timeCodeId, notes, days]) =>
+    days.map(day => ({ employeeId, scheduleId, competencyId, timeCodeId, notes, date: date(day) }))
   );
-
-  if (result.error) {
-    return [];
-  }
-
-  return mapOvertimeClaims((result.data as OvertimeClaimRow[] | null) ?? []);
+  const sub = data.sub.flatMap(([employeeId, subScheduleId, code, notes, days]) =>
+    days.map(day => ({ employeeId, subScheduleId, code, notes, date: date(day) }))
+  );
+  // Match the stable order of paged reads for tied rankings.
+  const compare = (a: { date: string; employeeId: string }, b: typeof a) =>
+    a.date.localeCompare(b.date) || a.employeeId.localeCompare(b.employeeId);
+  main.sort((a, b) => compare(a, b) || a.scheduleId.localeCompare(b.scheduleId));
+  sub.sort((a, b) => compare(a, b) || a.subScheduleId.localeCompare(b.subScheduleId));
+  const claims = data.claims.map(([employeeId, scheduleId, competencyId, date]) =>
+    ({ employeeId, scheduleId, competencyId, date }));
+  return { main, sub, claims };
 }
 
-export async function getMetricsAssignmentHistory(today: string, session?: AppSession | null) {
-  const supabase = getDataClient();
-
-  if (!supabase) {
-    console.error("Metrics assignment history unavailable: SUPABASE_SERVICE_ROLE_KEY is missing or invalid.");
-    return [];
+// Compatibility path for deployments without the grouped reader. Count once,
+// then fetch disjoint pages with bounded concurrency and deterministic ordering.
+async function metricCells(db: DataClient, session: AppSession, start: string, end: string) {
+  const read = async (offset: number) => {
+    const result = await applySessionScope(db.from("schedule_assignments")
+      .select("employee_id, schedule_id, assignment_date, competency_id, time_code_id, notes",
+        offset === 0 ? { count: "exact" } : {}), session)
+      .gte("assignment_date", start).lte("assignment_date", end)
+      .order("assignment_date").order("employee_id").order("schedule_id", { nullsFirst: false })
+      .range(offset, offset + SUPABASE_PAGE_SIZE - 1);
+    if (result.error) throw new Error("Could not read metric cells.");
+    return { rows: result.data as AssignmentRow[], total: result.count as number | null };
+  };
+  const { rows, total } = await read(0);
+  if (total == null) {
+    while (rows.length && rows.length % SUPABASE_PAGE_SIZE === 0) {
+      const next = await read(rows.length);
+      if (!next.rows.length) break;
+      rows.push(...next.rows);
+    }
+  } else {
+    for (let offset = SUPABASE_PAGE_SIZE; offset < total; offset += 4 * SUPABASE_PAGE_SIZE) {
+      const batch = [];
+      for (let i = offset; i < total && batch.length < 4; i += SUPABASE_PAGE_SIZE) batch.push(read(i));
+      for (const page of await Promise.all(batch)) rows.push(...page.rows);
+    }
+    if (rows.length !== total) throw new Error("Metrics history changed during loading.");
   }
+  return rows.map(row => ({
+    employeeId: row.employee_id, scheduleId: row.schedule_id ?? "", date: row.assignment_date,
+    competencyId: row.competency_id, timeCodeId: row.time_code_id, notes: row.notes,
+  }));
+}
 
-  const yearStart = getYearStart(today);
-  const endHistory = startStage("history");
-  const [assignmentResult, subSchedulesResult, subScheduleCompetenciesResult, subScheduleAssignmentsResult, schedulesResult, scheduleCompetenciesResult, employeesResult] =
-    await Promise.all([
-      fetchAllRows<AssignmentRow>(
-        applySessionScope(
-          supabase
-            .from("schedule_assignments")
-            .select("employee_id, schedule_id, assignment_date, competency_id, time_code_id, notes, shift_kind"),
-          session,
-        )
-          .gte("assignment_date", yearStart)
-          .lte("assignment_date", today)
-          .order("assignment_date")
-          .order("employee_id")
-          .order("schedule_id", { nullsFirst: false }),
-      ),
-      applySessionScope(
-        supabase
-          .from("sub_schedules")
-          .select("id, name, summary_time_code_id, is_archived, company_id, site_id, business_area_id"),
-        session,
-      ),
-      applySessionScope(
-        supabase
-          .from("sub_schedule_competencies")
-          .select("sub_schedule_id, competency_id, company_id, site_id, business_area_id"),
-        session,
-      ),
-      fetchAllRows<SubScheduleAssignmentRow>(
-        applySessionScope(
-          supabase
-            .from("sub_schedule_assignments")
-            .select("id, sub_schedule_id, employee_id, assignment_date, competency_id, time_code_id, notes, company_id, site_id, business_area_id"),
-          session,
-        )
-          .gte("assignment_date", yearStart)
-          .lte("assignment_date", today)
-          .order("assignment_date")
-          .order("employee_id")
-          .order("sub_schedule_id"),
-      ),
-      applySessionScope(
-        supabase.from("schedules").select("id, name, start_date, day_shift_days, night_shift_days, off_days, is_active, company_id, site_id, business_area_id"),
-        session,
-      ).order("name"),
-      applySessionScope(
-        supabase.from("schedule_competencies").select("schedule_id, competency_id, company_id, site_id, business_area_id"),
-        session,
-      ),
-      applySessionScope(
-        supabase
-          .from("employees")
-          .select(EMPLOYEE_SELECT_COLUMNS),
-        session,
-      )
-        .order("last_name")
-        .order("first_name"),
-    ]);
-
-  endHistory?.();
-  if (
-    assignmentResult.error ||
-    subSchedulesResult.error ||
-    subScheduleCompetenciesResult.error ||
-    subScheduleAssignmentsResult.error ||
-    schedulesResult.error ||
-    scheduleCompetenciesResult.error ||
-    employeesResult.error
-  ) {
-    return [];
+export async function getMetricsRange(start: string, end: string, session: AppSession): Promise<MetricRows> {
+  const db = metricsClient(session);
+  if (process.env.SCHWIFTY_METRICS_RPC === "1") {
+    const { data, error } = await db.rpc("get_metrics_range_v1", {
+      p_email: session.email, p_active_site_id: session.activeSiteId ?? null,
+      p_active_business_area_id: session.activeBusinessAreaId ?? null, p_start: start, p_end: end,
+    });
+    if (error || !data) throw new Error("Could not read metrics history.");
+    return expandMetricRows(start, data);
   }
+  const [main, subs, claims] = await Promise.all([
+    metricCells(db, session, start, end),
+    fetchAllRows<SubScheduleAssignmentRow & { sub: { summary_time_code_id: string } | null }>(
+      applySessionScope(applySessionScope(db.from("sub_schedule_assignments")
+        .select("employee_id, assignment_date, sub_schedule_id, notes, sub:sub_schedules!sub_schedule_id(summary_time_code_id)"),
+        session), session, "sub.")
+        .gte("assignment_date", start).lte("assignment_date", end)
+        .order("assignment_date").order("employee_id").order("sub_schedule_id"),
+    ),
+    fetchAllRows<OvertimeClaimRow>(applySessionScope(db.from("overtime_claims")
+      .select("employee_id, schedule_id, competency_id, assignment_date"), session)
+      .gte("assignment_date", start).lte("assignment_date", end).order("assignment_date").order("id")),
+  ]);
+  if (subs.error || claims.error) throw new Error("Could not read metrics history.");
+  return {
+    main,
+    sub: subs.data.map(row => ({
+      employeeId: row.employee_id, date: row.assignment_date, subScheduleId: row.sub_schedule_id,
+      code: row.sub?.summary_time_code_id ?? null, notes: row.notes,
+    })),
+    claims: claims.data.map(row => ({
+      employeeId: row.employee_id, date: row.assignment_date, scheduleId: row.schedule_id, competencyId: row.competency_id,
+    })),
+  };
+}
 
-  const endShape = startStage("shape");
-  const employeesBySchedule = buildEmployeesBySchedule(
-    (employeesResult.data as EmployeeRow[] | null) ?? [],
-    [],
-  );
-  const schedules = mapSchedules(
-    (schedulesResult.data as ScheduleRow[] | null) ?? [],
-    employeesBySchedule,
-    (scheduleCompetenciesResult.data as ScheduleCompetencyRow[] | null) ?? [],
-  );
-  const subSchedules = mapSubSchedules(
-    (subSchedulesResult.data as SubScheduleRow[] | null) ?? [],
-    (subScheduleCompetenciesResult.data as SubScheduleCompetencyRow[] | null) ?? [],
-  );
-  const subScheduleAssignments = mapSubScheduleAssignments(
-    (subScheduleAssignmentsResult.data as SubScheduleAssignmentRow[] | null) ?? [],
-  );
-  const filteredAssignments = filterAssignmentsShadowedBySubSchedules(
-    (((assignmentResult.data as AssignmentRow[] | null) ?? []).map((row) => ({
-      employeeId: row.employee_id,
-      date: row.assignment_date,
-      row,
-    }))),
-    subScheduleAssignments,
-  ).map((entry) => entry.row);
-
-  const history = [
-    ...mapAssignments(filteredAssignments),
-    ...buildProjectedSubScheduleAssignments({
-      schedules,
-      subSchedules,
-      subScheduleAssignments,
-    }),
-  ];
-  endShape?.();
-  return history;
+export function projectMetricsHistory(homes: Map<string, string>, ...ranges: MetricRows[]): MetricsHistory {
+  const sub = ranges.flatMap(range => range.sub);
+  const assignments = filterAssignmentsShadowedBySubSchedules(ranges.flatMap(range => range.main), sub);
+  for (const row of sub) {
+    const scheduleId = homes.get(row.employeeId);
+    if (!scheduleId || !row.code) continue;
+    assignments.push({
+      employeeId: row.employeeId, scheduleId, date: row.date,
+      competencyId: null, timeCodeId: row.code, notes: row.notes,
+    });
+  }
+  return { assignments, claims: ranges.flatMap(range => range.claims) };
 }
 
 /** The refreshed session already identifies the linked employee, if any. */

@@ -11,7 +11,7 @@ function runFixture(script: string) {
       ...process.env, NODE_PATH: resolve("node_modules/next/dist/compiled"),
       NEXT_PUBLIC_SUPABASE_URL: "https://fixture.invalid", SUPABASE_SERVICE_ROLE_KEY: "fixture",
       NEXT_PUBLIC_SUPABASE_ANON_KEY: "fixture", SCHWIFTY_PERF: "1", SCHWIFTY_MUTUAL_YEAR_RPC: "0",
-      SCHWIFTY_OVERTIME_MONTHS_RPC: "0",
+      SCHWIFTY_OVERTIME_MONTHS_RPC: "0", SCHWIFTY_METRICS_RPC: "0",
     },
   });
 }

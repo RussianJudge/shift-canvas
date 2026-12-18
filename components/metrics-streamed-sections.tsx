@@ -3,33 +3,72 @@
 import { beginNavigation, WorkspaceMilestone } from "@/components/workspace-performance";
 
 import type { ReactNode } from "react";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 
 import { AppDateSelector } from "@/components/app-date-selector";
 import {
-  type FragilityWindow,
-  formatAnchorDateLabel,
-  formatFatigueBandLabel,
-  formatFragilityScore,
-  getMetricsAnchorDate,
-  getOvertimeMetricEntries,
-  getTeamFatigueMetrics,
-  getTeamMetrics,
-  getTeamTimeCodeMetrics,
-  getTimeCodeWindowStart,
-  getTransferSuggestions,
-  getWindowStart,
-  NORMAL_FATIGUE_CYCLE,
-  type OvertimeWindow,
-  padMetricPeopleRows,
-  padMetricRows,
-  type TimeCodeWindow,
-  type TransferSuggestion,
+  loadFilteredOvertime, loadOvertimePeople, loadQualifiedPeople, loadTransferRoster,
+} from "@/app/metrics/actions";
+import {
+  formatAnchorDateLabel, formatFatigueBandLabel, formatFragilityScore, padMetricPeopleRows, padMetricRows,
 } from "@/components/metrics-panel";
+import {
+  ALL_METRICS, getMetricsAnchorDate, METRIC_WINDOWS, NORMAL_FATIGUE_CYCLE,
+  type MetricOptions, type MetricsFilter, type OvertimeWindow,
+} from "@/lib/metrics";
+import type { QualificationSummary, OvertimeSummary, TeamFatigueMetric, TimeCodeSummary } from "@/lib/metrics-summary";
+import { getTransferSuggestions, type TransferSuggestion } from "@/lib/metrics-transfer";
 import { formatMonthLabel } from "@/lib/scheduling";
-import type { Competency, OvertimeClaim, Schedule, SchedulerSnapshot, StoredAssignment } from "@/lib/types";
+import type { Competency, Schedule } from "@/lib/types";
+
+export function MetricsSectionError({ title }: { title: string }) {
+  const router = useRouter();
+  return (
+    <section className="metrics-section" role="alert">
+      <h2 className="metrics-section__title">{title}</h2>
+      <p>Could not load this report.</p>
+      <button type="button" className="ghost-button" onClick={() => router.refresh()}>Retry</button>
+    </section>
+  );
+}
+
+// A key includes the month, selection and filters. Never show a response for
+// a previous selection, even if it resolves after the next dialog opens.
+function useMetricRequest<T>(key: string | null, read: () => Promise<T>) {
+  const fetchData = useRef(read);
+  useEffect(() => { fetchData.current = read; }, [read]);
+  const [attempt, retry] = useState(0);
+  const [result, setResult] = useState<{ key: string; attempt: number; data?: T } | null>(null);
+  useEffect(() => {
+    if (key === null) {
+      setResult(null);
+      return;
+    }
+    let active = true;
+    fetchData.current().then(
+      data => { if (active) setResult({ key, attempt, data }); },
+      () => { if (active) setResult({ key, attempt }); },
+    );
+    return () => { active = false; };
+  }, [key, attempt]);
+
+  const current = result?.key === key && result.attempt === attempt ? result : null;
+  const status = key === null || current?.data !== undefined ? null : current ? (
+    <p className="toolbar-status" role="alert">
+      Could not load metrics.{" "}
+      <button className="ghost-button" type="button" onClick={() => retry(value => value + 1)}>Retry</button>
+    </p>
+  ) : <p className="toolbar-status" role="status">Loading...</p>;
+  return { status, data: current?.data };
+}
+
+const FilteredOvertime = createContext<{
+  filter: MetricsFilter;
+  data?: OvertimeSummary;
+  status: ReactNode;
+}>({ filter: ALL_METRICS, status: null });
 
 type MetricsSettingsTeamOption = Pick<Schedule, "id" | "name">;
 type MetricsSettingsCompetencyOption = Pick<Competency, "id" | "code" | "label" | "colorToken">;
@@ -70,7 +109,7 @@ function SettingsIcon() {
   );
 }
 
-function useMetricsSettings(snapshot: SchedulerSnapshot) {
+function useMetricsSettings(snapshot: MetricOptions) {
   const settings = useContext(MetricsSettingsContext);
   const { registerSettingsOptions } = settings;
 
@@ -92,43 +131,6 @@ function useMetricsSettings(snapshot: SchedulerSnapshot) {
   return settings;
 }
 
-function filterTeamMetricsBySettings<T extends { scheduleId: string }>(
-  teamMetrics: T[],
-  includedTeamIds: Set<string>,
-  includedCompetencyIds: Set<string>,
-  hasTeamFilter: boolean,
-  hasCompetencyFilter: boolean,
-): T[] {
-  return teamMetrics
-    .filter((team) => !hasTeamFilter || includedTeamIds.has(team.scheduleId))
-    .map((team) => {
-      const nextTeam = { ...team } as T & {
-        competencyMetrics?: Array<{ competencyId: string }>;
-        shiftFragilityMetrics?: Array<{ competencyId: string }>;
-        topOvertimeCompetencies?: Array<{ competencyId: string }>;
-      };
-
-      if (Array.isArray(nextTeam.competencyMetrics)) {
-        nextTeam.competencyMetrics = hasCompetencyFilter
-          ? nextTeam.competencyMetrics.filter((metric) => includedCompetencyIds.has(metric.competencyId))
-          : nextTeam.competencyMetrics;
-      }
-
-      if (Array.isArray(nextTeam.shiftFragilityMetrics)) {
-        nextTeam.shiftFragilityMetrics = hasCompetencyFilter
-          ? nextTeam.shiftFragilityMetrics.filter((metric) => includedCompetencyIds.has(metric.competencyId))
-          : nextTeam.shiftFragilityMetrics;
-      }
-
-      if (Array.isArray(nextTeam.topOvertimeCompetencies)) {
-        nextTeam.topOvertimeCompetencies = hasCompetencyFilter
-          ? nextTeam.topOvertimeCompetencies.filter((metric) => includedCompetencyIds.has(metric.competencyId))
-          : nextTeam.topOvertimeCompetencies;
-      }
-
-      return nextTeam;
-    });
-}
 
 export function MetricsPageFrame({
   month,
@@ -192,6 +194,21 @@ export function MetricsPageFrame({
       registerSettingsOptions,
     ],
   );
+
+  const [filter, setFilter] = useState(ALL_METRICS);
+  const filtered = useMetricRequest(
+    filter.teams || filter.competencies ? JSON.stringify([month, filter]) : null,
+    () => loadFilteredOvertime(month, filter),
+  );
+
+  function applySettings() {
+    const teams = includedTeamIds?.length === teamOptions.length ? null : includedTeamIds;
+    const competencies = includedCompetencyIds?.length === competencyOptions.length ? null : includedCompetencyIds;
+    setIncludedTeamIds(teams);
+    setIncludedCompetencyIds(competencies);
+    setFilter({ teams, competencies });
+    setIsSettingsOpen(false);
+  }
 
   function navigateMonth(nextMonth: string) {
     beginNavigation("/metrics", "month");
@@ -258,11 +275,13 @@ export function MetricsPageFrame({
           />
         </div>
 
-        <div className="metrics-grid">{children}</div>
+        <FilteredOvertime.Provider value={{ filter, ...filtered }}>
+          <div className="metrics-grid">{children}</div>
+        </FilteredOvertime.Provider>
 
         {isSettingsOpen && typeof document !== "undefined"
           ? createPortal(
-              <div className="assignment-modal-backdrop" onClick={() => setIsSettingsOpen(false)}>
+              <div className="assignment-modal-backdrop" onClick={applySettings}>
                 <section
                   className="assignment-modal metrics-settings-modal"
                   aria-label="Metrics settings"
@@ -275,7 +294,7 @@ export function MetricsPageFrame({
                         Choose which teams and competencies are included in the Metrics cards.
                       </p>
                     </div>
-                    <button type="button" className="ghost-button" onClick={() => setIsSettingsOpen(false)}>
+                    <button type="button" className="ghost-button" onClick={applySettings}>
                       Close
                     </button>
                   </div>
@@ -350,25 +369,13 @@ export function MetricsPageFrame({
     </MetricsSettingsContext.Provider>
   );
 }
-
-export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSnapshot }) {
+export function MetricsCompetenciesSection({ snapshot, teams }: { snapshot: MetricOptions; teams: QualificationSummary }) {
   const { includedTeamIds, includedCompetencyIds, hasTeamFilter, hasCompetencyFilter } = useMetricsSettings(snapshot);
-  const metricsAnchorDate = useMemo(() => getMetricsAnchorDate(snapshot.month), [snapshot.month]);
-  const allTeamMetrics = useMemo(
-    () => getTeamMetrics(snapshot, [], [], metricsAnchorDate),
-    [metricsAnchorDate, snapshot],
-  );
-  const teamMetrics = useMemo(
-    () =>
-      filterTeamMetricsBySettings(
-        allTeamMetrics,
-        includedTeamIds,
-        includedCompetencyIds,
-        hasTeamFilter,
-        hasCompetencyFilter,
-      ),
-    [allTeamMetrics, hasCompetencyFilter, hasTeamFilter, includedCompetencyIds, includedTeamIds],
-  );
+  const teamMetrics = teams.filter(team => !hasTeamFilter || includedTeamIds.has(team.scheduleId))
+    .map(team => ({
+      ...team,
+      competencyMetrics: team.competencyMetrics.filter(post => !hasCompetencyFilter || includedCompetencyIds.has(post.competencyId)),
+    }));
   const maxQualifiedPeople = Math.max(
     1,
     ...teamMetrics.flatMap((team) => team.competencyMetrics.map((metric) => metric.qualifiedPeople)),
@@ -385,6 +392,11 @@ export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSn
     scheduleId: string;
     competencyId: string;
   } | null>(null);
+  const transfer = useMetricRequest(isTransferModalOpen ? snapshot.month : null, () => loadTransferRoster(snapshot.month));
+  const qualified = useMetricRequest(
+    selectedCompetencyModal ? JSON.stringify([snapshot.month, selectedCompetencyModal]) : null,
+    () => loadQualifiedPeople(snapshot.month, selectedCompetencyModal!.scheduleId, selectedCompetencyModal!.competencyId),
+  );
   useEffect(() => {
     setSourceScheduleId((current) =>
       snapshot.schedules.some((schedule) => schedule.id === current) ? current : snapshot.schedules[0]?.id ?? "",
@@ -432,8 +444,9 @@ export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSn
       return;
     }
 
+    if (!transfer.data) return;
     const suggestions = getTransferSuggestions({
-      snapshot,
+      snapshot: transfer.data,
       sourceScheduleId,
       targetScheduleId,
       selectedCompetencyIds: selectedTransferCompetencyIds,
@@ -460,6 +473,7 @@ export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSn
         (metric) => metric.competencyId === selectedCompetencyModal.competencyId,
       ) ?? null
     : null;
+  const qualifiedCount = qualified.data?.length ?? selectedCompetencyMetric?.qualifiedPeople;
 
   return (
     <section className="metrics-section">
@@ -472,6 +486,8 @@ export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSn
             className="ghost-button"
             onClick={() => {
               setAreTransferCompetenciesCollapsed(false);
+              setTransferMessage("");
+              setTransferSuggestions([]);
               setIsTransferModalOpen(true);
             }}
           >
@@ -553,15 +569,14 @@ export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSn
                   <div className="overtime-eligibility-modal__summary-row">
                     <span>Qualified staff</span>
                     <strong>
-                      {selectedCompetencyMetric.qualifiedPeople} worker
-                      {selectedCompetencyMetric.qualifiedPeople === 1 ? "" : "s"}
+                      {qualifiedCount} worker{qualifiedCount === 1 ? "" : "s"}
                     </strong>
                   </div>
                 </div>
 
-                {selectedCompetencyMetric.qualifiedEmployees.length > 0 ? (
+                {qualified.status ?? (qualified.data?.length ? (
                   <div className="metrics-competency-modal__list">
-                    {selectedCompetencyMetric.qualifiedEmployees.map((employee) => (
+                    {qualified.data.map((employee) => (
                       <div key={employee.employeeId} className="metrics-competency-modal__row">
                         <strong>{employee.employeeName}</strong>
                         <span>{employee.employeeRole}</span>
@@ -570,7 +585,7 @@ export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSn
                   </div>
                 ) : (
                   <p className="metrics-top-list__empty">No qualified workers on this team.</p>
-                )}
+                ))}
               </section>
             </div>,
             document.body,
@@ -683,7 +698,8 @@ export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSn
                   </div>
 
                   <div className="assignment-modal__actions">
-                    <button type="button" className="primary-button" onClick={handleCalculateTransfer}>
+                    {transfer.status}
+                    <button type="button" className="primary-button" disabled={!transfer.data} onClick={handleCalculateTransfer}>
                       Calculate shift transfer
                     </button>
                   </div>
@@ -782,54 +798,17 @@ export function MetricsCompetenciesSection({ snapshot }: { snapshot: SchedulerSn
   );
 }
 
-export function MetricsOvertimeSection({
-  snapshot,
-  overtimeHistory,
-  assignmentHistory,
-}: {
-  snapshot: SchedulerSnapshot;
-  overtimeHistory: OvertimeClaim[];
-  assignmentHistory: StoredAssignment[];
-}) {
-  const { includedTeamIds, includedCompetencyIds, hasTeamFilter, hasCompetencyFilter } = useMetricsSettings(snapshot);
+type OvertimeProps = { snapshot: MetricOptions; summary: OvertimeSummary };
+
+export function MetricsOvertimeSection({ snapshot, summary }: OvertimeProps) {
+  const { filter, data, status } = useContext(FilteredOvertime);
   const [overtimeWindow, setOvertimeWindow] = useState<OvertimeWindow>("30d");
   const [selectedOvertimeTeamId, setSelectedOvertimeTeamId] = useState<string | null>(null);
   const metricsAnchorDate = useMemo(() => getMetricsAnchorDate(snapshot.month), [snapshot.month]);
-  const filteredOvertimeHistory = useMemo(() => {
-    const start = getWindowStart(metricsAnchorDate, overtimeWindow);
-    return overtimeHistory.filter((claim) => claim.date >= start && claim.date <= metricsAnchorDate);
-  }, [metricsAnchorDate, overtimeHistory, overtimeWindow]);
-  const filteredAssignmentHistory = useMemo(() => {
-    const start = getWindowStart(metricsAnchorDate, overtimeWindow);
-    return assignmentHistory.filter((assignment) => assignment.date >= start && assignment.date <= metricsAnchorDate);
-  }, [assignmentHistory, metricsAnchorDate, overtimeWindow]);
-  const filteredEntries = useMemo(
-    () => getOvertimeMetricEntries(snapshot, filteredOvertimeHistory, filteredAssignmentHistory),
-    [filteredAssignmentHistory, filteredOvertimeHistory, snapshot],
-  );
-  const settingsFilteredEntries = useMemo(
-    () =>
-      filteredEntries.filter(
-        (entry) =>
-          (!hasTeamFilter || includedTeamIds.has(entry.scheduleId)) &&
-          (!hasCompetencyFilter || !entry.competencyId || includedCompetencyIds.has(entry.competencyId)),
-      ),
-    [filteredEntries, hasCompetencyFilter, hasTeamFilter, includedCompetencyIds, includedTeamIds],
-  );
-  const allTeamMetrics = useMemo(
-    () => getTeamMetrics(snapshot, settingsFilteredEntries, [], metricsAnchorDate),
-    [metricsAnchorDate, settingsFilteredEntries, snapshot],
-  );
-  const teamMetrics = useMemo(
-    () =>
-      filterTeamMetricsBySettings(
-        allTeamMetrics,
-        includedTeamIds,
-        includedCompetencyIds,
-        hasTeamFilter,
-        hasCompetencyFilter,
-      ),
-    [allTeamMetrics, hasCompetencyFilter, hasTeamFilter, includedCompetencyIds, includedTeamIds],
+  const teamMetrics = (data ?? summary)[overtimeWindow];
+  const people = useMetricRequest(
+    selectedOvertimeTeamId ? JSON.stringify([snapshot.month, filter, overtimeWindow, selectedOvertimeTeamId]) : null,
+    () => loadOvertimePeople(snapshot.month, filter, overtimeWindow, selectedOvertimeTeamId!),
   );
   const maxOvertimeShifts = Math.max(1, ...teamMetrics.map((team) => team.overtimeShifts));
   const selectedOvertimeTeam = useMemo(
@@ -843,6 +822,11 @@ export function MetricsOvertimeSection({
     }
   }, [selectedOvertimeTeam, selectedOvertimeTeamId]);
 
+  const shifts = people.data?.reduce((total, person) => total + person.claimedShifts, 0) ?? selectedOvertimeTeam?.overtimeShifts;
+  const workers = people.data?.length ?? selectedOvertimeTeam?.overtimeWorkers;
+  if (status) {
+    return <section className="metrics-section"><h2 className="metrics-section__title">Overtime Incurred By Team</h2>{status}</section>;
+  }
   return (
     <section className="metrics-section">
       <WorkspaceMilestone stage="overtime" month={snapshot.month} count={snapshot.schedules.length} />
@@ -852,7 +836,7 @@ export function MetricsOvertimeSection({
           <p className="toolbar-status">Anchored to {formatAnchorDateLabel(metricsAnchorDate)}</p>
         </div>
         <div className="metrics-window-toggle" aria-label="Overtime time window">
-          {(["30d", "90d", "1y", "ytd"] as OvertimeWindow[]).map((window) => (
+          {METRIC_WINDOWS.map((window) => (
             <button
               key={window}
               type="button"
@@ -960,20 +944,20 @@ export function MetricsOvertimeSection({
                   <div className="overtime-eligibility-modal__summary-row">
                     <span>Total overtime shifts</span>
                     <strong>
-                      {selectedOvertimeTeam.overtimeShifts} shift{selectedOvertimeTeam.overtimeShifts === 1 ? "" : "s"}
+                      {shifts} shift{shifts === 1 ? "" : "s"}
                     </strong>
                   </div>
                   <div className="overtime-eligibility-modal__summary-row">
                     <span>Total workers</span>
                     <strong>
-                      {selectedOvertimeTeam.overtimeWorkers} worker{selectedOvertimeTeam.overtimeWorkers === 1 ? "" : "s"}
+                      {workers} worker{workers === 1 ? "" : "s"}
                     </strong>
                   </div>
                 </div>
 
-                {selectedOvertimeTeam.allOvertimePeople.length > 0 ? (
+                {people.status ?? (people.data?.length ? (
                   <div className="metrics-overtime-modal__list">
-                    {selectedOvertimeTeam.allOvertimePeople.map((person) => (
+                    {people.data.map((person) => (
                       <div key={person.employeeId} className="metrics-overtime-modal__row">
                         <strong>{person.employeeName}</strong>
                         <span>
@@ -984,7 +968,7 @@ export function MetricsOvertimeSection({
                   </div>
                 ) : (
                   <p className="metrics-top-list__empty">No overtime workers in this time window.</p>
-                )}
+                ))}
               </section>
             </div>,
             document.body,
@@ -994,26 +978,11 @@ export function MetricsOvertimeSection({
   );
 }
 
-export function MetricsFatigueSection({
-  snapshot,
-  overtimeHistory,
-  assignmentHistory,
-}: {
-  snapshot: SchedulerSnapshot;
-  overtimeHistory: OvertimeClaim[];
-  assignmentHistory: StoredAssignment[];
+export function MetricsFatigueSection({ snapshot, teams: allTeamFatigueMetrics }: {
+  snapshot: MetricOptions;
+  teams: TeamFatigueMetric[];
 }) {
   const { includedTeamIds, hasTeamFilter } = useMetricsSettings(snapshot);
-  const allTeamFatigueMetrics = useMemo(
-    () =>
-      getTeamFatigueMetrics({
-        snapshot,
-        assignmentHistory,
-        overtimeHistory,
-        month: snapshot.month,
-      }),
-    [assignmentHistory, overtimeHistory, snapshot],
-  );
   const teamFatigueMetrics = useMemo(
     () =>
       hasTeamFilter
@@ -1102,54 +1071,14 @@ export function MetricsFatigueSection({
   );
 }
 
-export function MetricsFragilitySection({
-  snapshot,
-  overtimeHistory,
-  assignmentHistory,
-}: {
-  snapshot: SchedulerSnapshot;
-  overtimeHistory: OvertimeClaim[];
-  assignmentHistory: StoredAssignment[];
-}) {
-  const { includedTeamIds, includedCompetencyIds, hasTeamFilter, hasCompetencyFilter } = useMetricsSettings(snapshot);
-  const [fragilityWindow, setFragilityWindow] = useState<FragilityWindow>("1y");
+export function MetricsFragilitySection({ snapshot, summary }: OvertimeProps) {
+  const { data, status } = useContext(FilteredOvertime);
+  const [fragilityWindow, setFragilityWindow] = useState<OvertimeWindow>("1y");
   const metricsAnchorDate = useMemo(() => getMetricsAnchorDate(snapshot.month), [snapshot.month]);
-  const filteredOvertimeHistory = useMemo(() => {
-    const start = getWindowStart(metricsAnchorDate, fragilityWindow);
-    return overtimeHistory.filter((claim) => claim.date >= start && claim.date <= metricsAnchorDate);
-  }, [fragilityWindow, metricsAnchorDate, overtimeHistory]);
-  const filteredAssignmentHistory = useMemo(() => {
-    const start = getWindowStart(metricsAnchorDate, fragilityWindow);
-    return assignmentHistory.filter((assignment) => assignment.date >= start && assignment.date <= metricsAnchorDate);
-  }, [assignmentHistory, fragilityWindow, metricsAnchorDate]);
-  const filteredEntries = useMemo(
-    () => getOvertimeMetricEntries(snapshot, filteredOvertimeHistory, filteredAssignmentHistory),
-    [filteredAssignmentHistory, filteredOvertimeHistory, snapshot],
-  );
-  const settingsFilteredEntries = useMemo(
-    () =>
-      filteredEntries.filter(
-        (entry) =>
-          (!hasTeamFilter || includedTeamIds.has(entry.scheduleId)) &&
-          (!hasCompetencyFilter || !entry.competencyId || includedCompetencyIds.has(entry.competencyId)),
-      ),
-    [filteredEntries, hasCompetencyFilter, hasTeamFilter, includedCompetencyIds, includedTeamIds],
-  );
-  const allTeamMetrics = useMemo(
-    () => getTeamMetrics(snapshot, [], settingsFilteredEntries, metricsAnchorDate),
-    [metricsAnchorDate, settingsFilteredEntries, snapshot],
-  );
-  const teamMetrics = useMemo(
-    () =>
-      filterTeamMetricsBySettings(
-        allTeamMetrics,
-        includedTeamIds,
-        includedCompetencyIds,
-        hasTeamFilter,
-        hasCompetencyFilter,
-      ),
-    [allTeamMetrics, hasCompetencyFilter, hasTeamFilter, includedCompetencyIds, includedTeamIds],
-  );
+  if (status) {
+    return <section className="metrics-section"><h2 className="metrics-section__title">Shift Fragility</h2>{status}</section>;
+  }
+  const teamMetrics = (data ?? summary)[fragilityWindow];
   const maxFragilityScore = Math.max(
     1,
     ...teamMetrics.flatMap((team) => team.shiftFragilityMetrics.map((metric) => metric.riskScore)),
@@ -1164,7 +1093,7 @@ export function MetricsFragilitySection({
           <p className="toolbar-status">Historical overtime risk, anchored to {formatAnchorDateLabel(metricsAnchorDate)}</p>
         </div>
         <div className="metrics-window-toggle" aria-label="Shift fragility history window">
-          {(["30d", "90d", "1y", "ytd"] as FragilityWindow[]).map((window) => (
+          {METRIC_WINDOWS.map((window) => (
             <button
               key={window}
               type="button"
@@ -1244,15 +1173,9 @@ export function MetricsFragilitySection({
   );
 }
 
-export function MetricsTimeCodeSection({
-  snapshot,
-  assignmentHistory,
-}: {
-  snapshot: SchedulerSnapshot;
-  assignmentHistory: StoredAssignment[];
-}) {
+export function MetricsTimeCodeSection({ snapshot, summary }: { snapshot: MetricOptions; summary: TimeCodeSummary }) {
   const { includedTeamIds, hasTeamFilter } = useMetricsSettings(snapshot);
-  const [timeCodeWindow, setTimeCodeWindow] = useState<TimeCodeWindow>("30d");
+  const [timeCodeWindow, setTimeCodeWindow] = useState<OvertimeWindow>("30d");
   const [selectedTimeCodeId, setSelectedTimeCodeId] = useState(snapshot.timeCodes[0]?.id ?? "");
   const metricsAnchorDate = useMemo(() => getMetricsAnchorDate(snapshot.month), [snapshot.month]);
 
@@ -1262,14 +1185,7 @@ export function MetricsTimeCodeSection({
     );
   }, [snapshot]);
 
-  const filteredAssignmentHistory = useMemo(() => {
-    const start = getTimeCodeWindowStart(metricsAnchorDate, timeCodeWindow);
-    return assignmentHistory.filter((assignment) => assignment.date >= start && assignment.date <= metricsAnchorDate);
-  }, [assignmentHistory, metricsAnchorDate, timeCodeWindow]);
-  const allTeamTimeCodeMetrics = useMemo(
-    () => getTeamTimeCodeMetrics(snapshot, filteredAssignmentHistory, selectedTimeCodeId),
-    [filteredAssignmentHistory, selectedTimeCodeId, snapshot],
-  );
+  const allTeamTimeCodeMetrics = summary[timeCodeWindow][selectedTimeCodeId] ?? [];
   const teamTimeCodeMetrics = useMemo(
     () =>
       hasTeamFilter
@@ -1300,7 +1216,7 @@ export function MetricsTimeCodeSection({
         <div className="metrics-section__controls">
           <p className="toolbar-status">Anchored to {formatAnchorDateLabel(metricsAnchorDate)}</p>
           <div className="metrics-window-toggle" aria-label="Time code time window">
-            {(["30d", "90d", "1y", "ytd"] as TimeCodeWindow[]).map((window) => (
+            {METRIC_WINDOWS.map((window) => (
               <button
                 key={window}
                 type="button"

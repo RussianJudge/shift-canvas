@@ -149,3 +149,35 @@ The separate coverage test compares every segment against the original scan: 2,6
 
 2. Apply [the month lookup migration](../supabase/migrations/202612170003_overtime_months.sql) to staging before enabling server-only `SCHWIFTY_OVERTIME_MONTHS_RPC=1` on Preview. Redeploy. This trades three paginated picker reads for one distinct month array. The local benchmark simulates the RPC response; PGlite tests its actual SQL and permissions. Verify results and timing with real scoped data before production. Unset the flag and redeploy to roll back.
 3. Hosted/device checks still needed: test month and filter retention, claim and release from both surfaces, actual Schedule updates, cancellation notices, and two people attempting the last available slot. The concurrent action fixture covers two available slots, not database isolation. This change does not make assignment and claim writes transactional.
+
+## Phase 5 local comparison
+
+Admin Metrics, December 2026, 160 employees and 10,500 main assignment rows. Next production builds, session RPC on, 25 ms per simulated database request, one warm-up then 20 full documents. Loader counts exclude the shell. Page reads include it. Complete is p50 / p75 in ms. These measure loopback document completion, not browser hydration, iPhone or Vercel performance.
+
+| Version | Loader reads / batches | Page HTTP reads | Decoded bytes | Complete |
+| --- | ---: | ---: | ---: | ---: |
+| Before (e20d590) | 24 / 11 | 26 | 2,617,496 | 460 / 464 |
+| Phase 5 default | 21 / 3 | 25 | 131,983 | 145 / 146 |
+| Phase 5 optional grouped RPC | 7 / 1 | 11 | 131,897 | 84 / 85 |
+
+The page sends section summaries instead of histories. One roster supplies qualification counts and reporting options. Two disjoint ranges supply history. Blocking older history in the fixture still allows Competencies and Fatigue to stream. The compatibility reader uses counted, ordered main pages in batches of up to four per range. Dense sub/claim and roster tables still page. The RPC uses date offsets grouped by identical worker, team and post data; it does not implement a second copy of business rules. Both paths still scale with the number of underlying events on the server.
+
+All windows end on the last day of the month. Preserve the Jan 1 lower bound for saved work, even when the nominal window extends earlier. Fatigue still uses rotation defaults before that boundary. Both worked-team incurred counts and home-team people totals are computed. The card headline still matches the personnel modal; posts and fragility follow the team worked. Settings apply before ranking. Changing a window is local. Closing changed settings may trigger one shared summary read. Opening a list or Shift Transfer reads current authorized data, not cached histories.
+
+The pre-change and new rules were compared directly on 10,500 synthetic assignments with 457 claims, time codes and mutual markers, across four windows and two filter sets. Event keys, employee lists, rankings, fatigue and code totals matched. Small January, leap-day and year-end references are in `tests/metrics.test.ts`. The page harness uses simulated transport and checks both readers. Simulated failures of the session reader produce an expected error log in the benchmark.
+
+### Optional Metrics reader
+
+1. The default path needs no migration. With the same disposable PGlite and jsdom dependencies as Phase 4:
+
+   ```sh
+   NODE_PATH="$test_dir/node_modules" node --test tests/performance/metrics-range.cjs
+   NODE_PATH="$test_dir/node_modules" node --import tsx --test tests/performance/metrics-panel.cjs
+   npm run build:perf
+   SCHWIFTY_SESSION_RPC=1 PERF_FIXTURE_DELAY_MS=25 npm run bench:pages
+   SCHWIFTY_SESSION_RPC=1 SCHWIFTY_METRICS_RPC=1 PERF_FIXTURE_DELAY_MS=25 npm run bench:pages
+   npm run build
+   ```
+
+2. The isolated SQL test compared one unpaged main query (lower bound) with both grouped ranges including empty sub/claim tables. First / repeat execution was 8.2 / 6.5 ms vs 15.5 / 11.6 ms, with 1,478,491 vs 43,142 JSON bytes. This is PGlite, not a cold production disk or a live query plan. Verify SQL duration, memory and result size on busy scoped data before enabling.
+3. Apply [the additive migration](../supabase/migrations/202612170004_metrics_range.sql) to staging. Enable server-only `SCHWIFTY_METRICS_RPC=1` in Vercel Preview and redeploy. Compare both paths for leader, scoped and company-wide admin, multiple windows, projections, transfers, and modal totals. Check first/last hydrated markers and tap-to-ready on desktop and iPhone before production. Unset the flag and redeploy to roll back. Reader errors show Retry instead of zero counts or a second automatic fetch.
