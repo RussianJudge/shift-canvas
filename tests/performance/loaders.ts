@@ -12,14 +12,28 @@ let batches: string[][] = [];
 let pending: { table: string; deliver: () => void }[] = [];
 let failure: unknown;
 const personalRows: string[] = [];
+let maxMutualUrl = 0;
+let failedPage: string | undefined;
 
 // Release concurrent requests together. A dependent await creates a new batch
 // without relying on CPU speed, timers, or an actual database.
-globalThis.fetch = async input => {
+globalThis.fetch = async (input, init) => {
   try {
     const url = new URL(input instanceof Request ? input.url : input);
     assert.equal(url.origin, "https://fixture.invalid");
     const { table, page, range } = fixtureRead(tables, url);
+    if (table === "get_mutual_year_v1") {
+      assert.equal(init?.method, "POST");
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        p_email: worker.email, p_active_site_id: "site", p_active_business_area_id: "area", p_year: 2026,
+      });
+    }
+    if (table.startsWith("mutual_shift_")) {
+      maxMutualUrl = Math.max(maxMutualUrl, url.href.length);
+      if (table === failedPage && url.searchParams.get("offset") === "1000") {
+        return Response.json({ message: "simulated second-page failure" }, { status: 400 });
+      }
+    }
     if (table === "schedule_assignments" && url.searchParams.get("employee_id") === "eq.emp0") {
       for (const row of page) {
         assert.ok("assignment_date" in row);
@@ -34,7 +48,10 @@ globalThis.fetch = async input => {
         for (const request of current) request.deliver();
       });
       pending.push({
-        table, deliver: () => resolve(Response.json(page, { headers: { "content-range": range } })),
+        table, deliver: () => resolve(Response.json(table === "get_mutual_year_v1" ? {
+          postingRows: tables.mutual_shift_postings, postingDates: tables.mutual_shift_posting_dates,
+          applications: tables.mutual_shift_applications, applicationDates: tables.mutual_shift_application_dates,
+        } : page, { headers: { "content-range": range } })),
       });
     });
   } catch (error) {
@@ -49,7 +66,7 @@ async function budget<T>(name: string, calls: number, waves: number, read: () =>
   if (failure) throw failure;
   const actual = batches.flat().length;
   console.log(name, actual, "reads,", batches.length, "batches:", batches.map(w => w.length).join("+"));
-  assert.ok(actual > 0 && actual <= calls && batches.length <= waves, name + " exceeded budget");
+  assert.ok((actual > 0 || calls === 0) && actual <= calls && batches.length <= waves, name + " exceeded budget");
   return result;
 }
 
@@ -96,8 +113,8 @@ async function main() {
   assert.equal(sub.subSchedules[0].id, "sub1");
   await verifyScheduleCells();
   tables = makeFixtures();
-  const mutuals = await budget("mutuals", 9, 5, () => data.getMutualsSnapshot(month, worker));
-  assert.deepEqual(mutuals.postings[0].applications[0].dates, ["2027-01-01"]);
+  await verifyMutuals();
+  tables = makeFixtures();
   const overtime = await budget("overtime", 19, 5, async () => {
     await Promise.all([
       data.getOvertimeMonths(month, worker),
@@ -106,15 +123,17 @@ async function main() {
     return data.getOvertimeBoardSnapshot(month, worker);
   });
   assert.equal(overtime.assignments.filter(row => row.date.startsWith(month)).length, 2400);
-  const [people] = await budget("personnel", 9, 2, () =>
+  tables.sub_schedule_competencies = [{ ...tables.schedule_competencies[0], sub_schedule_id: "sub1" }];
+  const [people, accounts] = await budget("personnel", 9, 1, () =>
     Promise.all([data.getPersonnelSnapshot(month, leader), data.getEmployeeAccounts(leader)]),
   );
   assert.deepEqual(people.unassignedEmployees.map(e => e.id), ["unassigned"]);
-  const profile = await budget("profile", 5, 1, () => data.getProfileSnapshot({
-    ...worker, employeeId: "unassigned", scheduleId: null,
-  }));
-  assert.equal(profile.employee?.id, "unassigned");
-  assert.equal(profile.schedule, null);
+  assert.deepEqual(people.subSchedules[0].competencyIds, ["comp0"]);
+  assert.deepEqual(people.schedules.map(team => team.employees.length), [40, 40, 40, 40]);
+  assert.deepEqual(people.schedules[0].employees[0].competencyIds, ["comp0"]);
+  assert.equal(accounts.length, 3);
+  await verifyProfiles();
+  tables = makeFixtures();
   await budget("admin-options", 2, 1, () => data.getAdminScopeOptions(admin));
 
   const metrics = () => Promise.all([
@@ -157,6 +176,123 @@ async function main() {
   assert.equal(records.find(row => row.loader === "schedule.team").calls, 13);
   assert.equal(records.find(row => row.loader === "profile").completed, false);
   console.log("baseline passed");
+}
+
+async function verifyProfiles() {
+  const link = tables.employee_competencies[0];
+  tables.employee_competencies.push(
+    { ...link, competency_id: "comp10" },
+    { ...link, competency_id: "comp2", business_area_id: "other" },
+    { ...link, competency_id: "out" },
+    { ...link, employee_id: "unassigned" },
+  );
+  tables.competencies.push({ ...tables.competencies[0], id: "out", company_id: "outside" });
+  const profile = await budget("profile", 2, 1, () => data.getProfileSnapshot(worker));
+  assert.equal(profile.employee?.name, "0, Fixture");
+  assert.equal(profile.schedule?.id, "team0");
+  assert.equal(profile.schedule?.dayShiftDays, 3);
+  assert.ok(!("employees" in profile.schedule!));
+  assert.deepEqual(profile.competencies.map(c => c.id), ["comp0", "comp10"]);
+
+  const unassigned = await data.getProfileSnapshot({ ...worker, employeeId: "unassigned", scheduleId: null });
+  assert.equal(unassigned.employee?.id, "unassigned");
+  assert.equal(unassigned.schedule, null);
+  assert.deepEqual(unassigned.competencies.map(c => c.id), ["comp0"]);
+  const empty = { employee: null, schedule: null, competencies: [] };
+  const unlinked = await budget("unlinked profile", 0, 0, () =>
+    data.getProfileSnapshot({ ...admin, employeeId: null }),
+  );
+  assert.deepEqual(unlinked, empty);
+  assert.deepEqual(await data.getProfileSnapshot({ ...worker, employeeId: "other-area" }), empty);
+  assert.deepEqual(await data.getProfileSnapshot({ ...admin, activeSiteId: "elsewhere" }), empty);
+  tables.schedules[0].site_id = "elsewhere";
+  assert.equal((await data.getProfileSnapshot(worker)).schedule, null);
+  tables.employees[0].is_active = false;
+  assert.deepEqual(await data.getProfileSnapshot(worker), empty);
+}
+
+async function verifyMutuals() {
+  const initial = await budget("mutuals", 9, 3, () => data.getMutualsSnapshot(month, worker));
+  assert.deepEqual(initial.postings[0].applications[0].dates, ["2027-01-01"]);
+  assert.deepEqual(initial.settings, data.DEFAULT_MUTUAL_SETTINGS);
+  process.env.SCHWIFTY_MUTUAL_YEAR_RPC = "1";
+  try {
+    const grouped = await budget("mutuals RPC", 5, 1, () => data.getMutualsSnapshot(month, worker));
+    assert.deepEqual(grouped, initial);
+  } finally {
+    process.env.SCHWIFTY_MUTUAL_YEAR_RPC = "0";
+  }
+  const empty = await budget("empty mutuals", 5, 1, () => data.getMutualsSnapshot("2027-01", worker));
+  assert.deepEqual(empty.postings, [], "application dates alone do not select a posting");
+
+  const [post] = tables.mutual_shift_postings;
+  const [date] = tables.mutual_shift_posting_dates;
+  const [offer] = tables.mutual_shift_applications;
+  const [offeredDate] = tables.mutual_shift_application_dates;
+  tables.mutual_settings = [{
+    ...post, max_shifts_per_posting: 4, posting_horizon_months: 18, require_leader_approval: false,
+  }];
+  tables.mutual_shift_posting_dates.push(
+    { ...date, swap_date: "2027-01-01", shift_kind: "NIGHT" },
+    { ...date, swap_date: "2026-12-30", shift_kind: "NIGHT" },
+    { ...date, swap_date: "2026-12-29", business_area_id: "outside" },
+    { ...date, posting_id: "other" },
+  );
+  tables.mutual_shift_postings.push({ ...post, id: "other", company_id: "outside" });
+  tables.mutual_shift_applications.push(
+    { ...offer, id: "withdrawn", status: "withdrawn", applicant_employee_id: "emp42", created_at: "2026-12-16" },
+    { ...offer, id: "outside", business_area_id: "outside" },
+  );
+  tables.mutual_shift_application_dates.push(
+    { ...offeredDate, application_id: "withdrawn", swap_date: "2027-01-05" },
+    { ...offeredDate, swap_date: "2026-12-27", shift_kind: "DAY" },
+    { ...offeredDate, swap_date: "2026-12-28", site_id: "outside" },
+  );
+  for (const status of ["open", "pending_leader_approval", "accepted", "cancelled"]) {
+    post.status = status;
+    post.accepted_application_id = status === "open" ? null : "application";
+    post.owner_leader_approved_by_name = status === "accepted" ? "Leader" : null;
+    offer.status = status === "open" ? "open" : "accepted";
+    const current = await data.getMutualsSnapshot(month, leader);
+    const next = await data.getMutualsSnapshot("2027-06", worker);
+    assert.deepEqual(next.postings, current.postings);
+    assert.deepEqual(current.settings, { maxShiftsPerPosting: 4, postingHorizonMonths: 18, requireLeaderApproval: false });
+    assert.equal(current.postings.length, 1);
+    const [swap] = current.postings;
+    assert.equal(swap.status, status);
+    assert.equal(swap.acceptedApplicationId, post.accepted_application_id);
+    assert.equal(swap.ownerLeaderApprovedByName, post.owner_leader_approved_by_name);
+    assert.deepEqual(swap.dates, ["2026-12-30", "2026-12-31", "2027-01-01"]);
+    assert.deepEqual(swap.shiftKinds, ["NIGHT", "DAY", "NIGHT"]);
+    assert.deepEqual(swap.applications.map(a => a.status), ["withdrawn", offer.status]);
+    assert.deepEqual(swap.applications[1].dates, ["2026-12-27", "2027-01-01"]);
+    assert.deepEqual(swap.applications[1].shiftKinds, ["DAY", "NIGHT"]);
+  }
+  tables.mutual_shift_applications = [];
+  const noOffers = await budget("mutuals without applications", 8, 2, () => data.getMutualsSnapshot(month, leader));
+  assert.deepEqual(noOffers.postings[0].applications, []);
+
+  // One more than the page cap with ties on the date ordering key.
+  tables = makeFixtures(0);
+  const posts = Array.from({ length: 1001 }, (_, i) => ({
+    ...tables.mutual_shift_postings[0], id: "mutual-post-" + String(i).padStart(36, "0"),
+  }));
+  tables.mutual_shift_postings = posts;
+  tables.mutual_shift_posting_dates = posts.map(p => ({ ...date, posting_id: p.id }));
+  tables.mutual_shift_applications = posts.map((_, i) => ({
+    ...offer, posting_id: posts[0].id, id: "mutual-app-" + String(i).padStart(36, "0"),
+  }));
+  tables.mutual_shift_application_dates = tables.mutual_shift_applications.map(a => ({
+    ...offeredDate, application_id: a.id,
+  }));
+  const large = await budget("mutuals large year", 59, 17, () => data.getMutualsSnapshot(month, admin));
+  assert.deepEqual(large.postings.map(p => p.id), posts.map(p => p.id));
+  assert.equal(large.postings[0].applications.length, 1001);
+  assert.ok(large.postings[0].applications.every(a => a.dates[0] === "2027-01-01"));
+  assert.ok(maxMutualUrl < 6000, "mutual request exceeds URL budget");
+  failedPage = "mutual_shift_posting_dates";
+  await assert.rejects(data.getMutualsSnapshot(month, worker), /Could not load all mutual shifts/);
+  failedPage = undefined;
 }
 
 async function verifyScheduleCells() {

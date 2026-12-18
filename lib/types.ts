@@ -269,9 +269,9 @@ export interface MutualsSnapshot {
 }
 
 export interface ProfileSnapshot {
-  employee: Employee | null;
-  schedule: Schedule | null;
-  competencies: Competency[];
+  employee: Pick<Employee, "id" | "name"> | null;
+  schedule: Pick<Schedule, "id" | "name" | "dayShiftDays" | "nightShiftDays" | "offDays"> | null;
+  competencies: Pick<Competency, "id" | "code" | "colorToken">[];
 }
 
 export interface SaveAssignmentsInput {

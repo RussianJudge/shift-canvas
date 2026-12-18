@@ -48,6 +48,7 @@ import type {
   MutualSettings,
   MutualsSnapshot,
   OvertimeClaim,
+  ProfileSnapshot,
   ProductionUnit,
   Schedule,
   SchedulePageSnapshot,
@@ -343,9 +344,6 @@ type MutualShiftPostingDateRow = {
   posting_id: string;
   swap_date: string;
   shift_kind: Exclude<StoredAssignment["shiftKind"], "OFF">;
-  company_id: string;
-  site_id: string;
-  business_area_id: string;
 };
 
 type MutualShiftApplicationRow = {
@@ -364,9 +362,6 @@ type MutualShiftApplicationDateRow = {
   application_id: string;
   swap_date: string;
   shift_kind: Exclude<StoredAssignment["shiftKind"], "OFF">;
-  company_id: string;
-  site_id: string;
-  business_area_id: string;
 };
 
 /**
@@ -388,30 +383,30 @@ function getDataClient() {
  * Admins can see the whole company. Leaders and workers are narrowed to a
  * single business area inside that company/site hierarchy.
  */
-function applySessionScope(query: any, session?: AppSession | null) {
+function applySessionScope(query: any, session?: AppSession | null, prefix = "") {
   if (!session?.companyId) {
     return query;
   }
 
-  const companyScoped = query.eq("company_id", session.companyId);
+  const companyScoped = query.eq(prefix + "company_id", session.companyId);
 
   if (session.role === "admin") {
     if (session.activeSiteId && session.activeBusinessAreaId) {
       return companyScoped
-        .eq("site_id", session.activeSiteId)
-        .eq("business_area_id", session.activeBusinessAreaId);
+        .eq(prefix + "site_id", session.activeSiteId)
+        .eq(prefix + "business_area_id", session.activeBusinessAreaId);
     }
 
     if (session.activeSiteId) {
-      return companyScoped.eq("site_id", session.activeSiteId);
+      return companyScoped.eq(prefix + "site_id", session.activeSiteId);
     }
 
     return companyScoped;
   }
 
   return companyScoped
-    .eq("site_id", session.siteId)
-    .eq("business_area_id", session.businessAreaId);
+    .eq(prefix + "site_id", session.siteId)
+    .eq(prefix + "business_area_id", session.businessAreaId);
 }
 
 /**
@@ -1967,67 +1962,17 @@ export async function getPersonnelSnapshot(month: string, session?: AppSession |
     return emptySnapshot(month);
   }
 
-  const [unitsResult, competenciesResult, schedulesResult, scheduleCompetenciesResult, employeesResult, employeeCompetenciesResult] =
-    await Promise.all([
-      applySessionScope(
-        supabase.from("production_units").select("id, name, description, company_id, site_id, business_area_id"),
-        session,
-      ).order("name"),
-      applySessionScope(
-        supabase.from("competencies").select("id, code, label, color_token, required_staff, company_id, site_id, business_area_id"),
-        session,
-      ).order("code"),
-      applySessionScope(
-        supabase.from("schedules").select("id, name, start_date, day_shift_days, night_shift_days, off_days, is_active, company_id, site_id, business_area_id"),
-        session,
-      ).order("name"),
-      applySessionScope(
-        supabase.from("schedule_competencies").select("schedule_id, competency_id, company_id, site_id, business_area_id"),
-        session,
-      ),
-      applySessionScope(
-        supabase
-        .from("employees")
-        .select(EMPLOYEE_SELECT_COLUMNS),
-        session,
-      )
-        .eq("is_active", true)
-        .order("last_name")
-        .order("first_name"),
-      applySessionScope(
-        supabase.from("employee_competencies").select("employee_id, competency_id, company_id, site_id, business_area_id"),
-        session,
-      ),
-    ]);
-
-  logSnapshotQueryErrors("Personnel snapshot", [
-    ["production_units", unitsResult.error],
-    ["competencies", competenciesResult.error],
-    ["schedules", schedulesResult.error],
-    ["schedule_competencies", scheduleCompetenciesResult.error],
-    ["employees", employeesResult.error],
-    ["employee_competencies", employeeCompetenciesResult.error],
-  ]);
-
-  const employeesBySchedule = buildEmployeesBySchedule(
-    (employeesResult.data as EmployeeRow[] | null) ?? [],
-    (employeeCompetenciesResult.data as EmployeeCompetencyRow[] | null) ?? [],
-  );
-  const employeeIds = ((employeesResult.data as EmployeeRow[] | null) ?? []).map((employee) => employee.id);
-  /*
-   * Deliberately no assignments, sub-schedule assignments or overtime claims.
-   *
-   * They were read here filtered only by employee — no date bound — which came
-   * to 8,312 rows over nine sequential requests for a table showing names,
-   * emails, shifts and competencies, and grew with every month the app ran.
-   * Their single consumer was the dialog confirming a competency removal, so
-   * it fetches what it needs for that one employee and competency when it
-   * opens: see getCompetencyRemovalImpacts in app/actions.ts.
-   */
-  const [
-    subSchedulesResult,
-    subScheduleCompetenciesResult,
-  ] = await Promise.all([
+  // Assignment history is only needed by the competency-removal dialog.
+  const [roster, units, competencies, subs, subCompetencies] = await Promise.all([
+    getScopedSchedulesWithEmployees(session, { includeEmployeeCompetencies: true }),
+    applySessionScope(
+      supabase.from("production_units").select("id, name, description, company_id, site_id, business_area_id"),
+      session,
+    ).order("name"),
+    applySessionScope(
+      supabase.from("competencies").select("id, code, label, color_token, required_staff, company_id, site_id, business_area_id"),
+      session,
+    ).order("code"),
     applySessionScope(
       supabase.from("sub_schedules").select("id, name, summary_time_code_id, is_archived, company_id, site_id, business_area_id"),
       session,
@@ -2037,46 +1982,31 @@ export async function getPersonnelSnapshot(month: string, session?: AppSession |
       session,
     ),
   ]);
-  const unassignedEmployees = mapUnassignedEmployees(
-    (employeesResult.data as EmployeeRow[] | null) ?? [],
-    (employeeCompetenciesResult.data as EmployeeCompetencyRow[] | null) ?? [],
-  );
-  const scheduleCompetencyRows = (scheduleCompetenciesResult.data as ScheduleCompetencyRow[] | null) ?? [];
 
-  logSnapshotQueryErrors("Personnel sub-schedules", [
-    ["sub_schedules", subSchedulesResult.error],
-    ["sub_schedule_competencies", subScheduleCompetenciesResult.error],
+  logSnapshotQueryErrors("Personnel snapshot", [
+    ...(roster?.errors ?? []),
+    ["production_units", units.error],
+    ["competencies", competencies.error],
+    ["sub_schedules", subs.error],
+    ["sub_schedule_competencies", subCompetencies.error],
   ]);
-
   logScopedEmptyState(
     "Personnel snapshot",
     {
-      schedules: (schedulesResult.data as ScheduleRow[] | null)?.length ?? 0,
-      employees: (employeesResult.data as EmployeeRow[] | null)?.length ?? 0,
-      competencies: (competenciesResult.data as CompetencyRow[] | null)?.length ?? 0,
+      schedules: roster?.schedules.length ?? 0,
+      employees: roster?.employeeRows.length ?? 0,
+      competencies: competencies.data?.length ?? 0,
     },
     session,
   );
 
-  return {
-    month,
-    productionUnits: mapProductionUnits((unitsResult.data as ProductionUnitRow[] | null) ?? []),
-    competencies: mapCompetencies((competenciesResult.data as CompetencyRow[] | null) ?? []),
-    timeCodes: [],
-    schedules: mapSchedules((schedulesResult.data as ScheduleRow[] | null) ?? [], employeesBySchedule, scheduleCompetencyRows),
-    unassignedEmployees,
-    assignments: [],
-    projectedAssignments: [],
-    overtimeClaims: [],
-    manualOvertimePostings: [],
-    completedSets: [],
-    subSchedules: mapSubSchedules(
-      (subSchedulesResult.data as SubScheduleRow[] | null) ?? [],
-      (subScheduleCompetenciesResult.data as SubScheduleCompetencyRow[] | null) ?? [],
-    ),
-    subScheduleAssignments: [],
-    subScheduleMembers: [],
-  };
+  return emptySnapshot(month, {
+    productionUnits: mapProductionUnits(units.data ?? []),
+    competencies: mapCompetencies(competencies.data ?? []),
+    schedules: roster?.schedules ?? [],
+    unassignedEmployees: roster?.unassignedEmployees ?? [],
+    subSchedules: mapSubSchedules(subs.data ?? [], subCompetencies.data ?? []),
+  });
 }
 
 /**
@@ -2322,56 +2252,57 @@ export async function getMetricsAssignmentHistory(today: string, session?: AppSe
   return history;
 }
 
-/**
- * Loads the small worker profile snapshot instead of reusing the full
- * personnel workspace payload.
- */
-export async function getProfileSnapshot(session: AppSession) {
-  const supabase = getDataClient();
+/** The refreshed session already identifies the linked employee, if any. */
+export async function getProfileSnapshot(session: AppSession): Promise<ProfileSnapshot> {
+  const empty = { employee: null, schedule: null, competencies: [] };
+  if (!session.employeeId || !session.companyId) return empty;
 
+  const supabase = getDataClient();
   if (!supabase) {
     console.error("Profile snapshot unavailable: SUPABASE_SERVICE_ROLE_KEY is missing or invalid.");
-    return {
-      employee: null,
-      schedule: null,
-      competencies: [],
-    };
+    return empty;
   }
 
-  const [profileResult, scheduleReference, competenciesResult] = await Promise.all([
-    session.employeeId
-      ? Promise.resolve({ data: { employee_id: session.employeeId }, error: null })
-      : supabase
-          .from("profiles")
-          .select("employee_id")
-          .eq("email", session.email)
-          .maybeSingle(),
-    getScopedSchedulesWithEmployees(session, { includeEmployeeCompetencies: true }),
-    applySessionScope(
-      supabase.from("competencies").select("id, code, label, color_token, required_staff, company_id, site_id, business_area_id"),
-      session,
-    ).order("code"),
-  ]);
-
-  const profileEmployeeId = (profileResult.data as { employee_id?: string | null } | null)?.employee_id ?? null;
-  const employee =
-    profileEmployeeId && scheduleReference
-      ? scheduleReference.schedules
-          .flatMap((schedule) => schedule.employees)
-          .concat(scheduleReference.unassignedEmployees)
-          .find((entry) => entry.id === profileEmployeeId) ?? null
-      : null;
-  const schedule =
-    employee && scheduleReference
-      ? scheduleReference.schedules.find((entry) => entry.id === employee.scheduleId) ?? null
-      : null;
-
-  return {
-    employee,
-    schedule,
-    competencies: mapCompetencies((competenciesResult.data as CompetencyRow[] | null) ?? []).filter(
-      (competency) => employee?.competencyIds.includes(competency.id),
+  // Scope the embedded records too. The shift is optional, but a competency
+  // must have a matching qualification for this employee.
+  const employeeQuery = applySessionScope(
+    supabase.from("employees")
+      .select("id, first_name, last_name, shift:schedules!schedule_id(id, name, day_shift_days, night_shift_days, off_days)")
+      .eq("id", session.employeeId)
+      .eq("is_active", true),
+    session,
+  );
+  const competencyQuery = applySessionScope(
+    supabase.from("competencies")
+      .select("id, code, color_token, qualifications:employee_competencies!competency_id!inner(employee_id)")
+      .eq("qualifications.employee_id", session.employeeId),
+    session,
+  );
+  const [worker, qualified] = await Promise.all([
+    applySessionScope(employeeQuery, session, "shift.").maybeSingle(),
+    fetchAllRows<Pick<CompetencyRow, "id" | "code" | "color_token">>(
+      applySessionScope(competencyQuery, session, "qualifications.").order("code").order("id"),
     ),
+  ]);
+  logSnapshotQueryErrors("Profile snapshot", [
+    ["employees", worker.error],
+    ["competencies", qualified.error],
+  ]);
+  if (!worker.data) return empty;
+
+  const { id, first_name, last_name, shift } = worker.data;
+  return {
+    employee: { id, name: formatEmployeeDisplayName({ firstName: first_name ?? "", lastName: last_name ?? "" }) },
+    schedule: shift ? {
+      id: shift.id,
+      name: shift.name,
+      dayShiftDays: shift.day_shift_days,
+      nightShiftDays: shift.night_shift_days,
+      offDays: shift.off_days,
+    } : null,
+    competencies: qualified.data.map(row => ({
+      id: row.id, code: row.code, colorToken: row.color_token ?? "slate",
+    })),
   };
 }
 
@@ -2744,84 +2675,114 @@ export async function readMutualSettings(session?: AppSession | null): Promise<M
   };
 }
 
-export async function getMutualsSnapshot(month: string, session?: AppSession | null): Promise<MutualsSnapshot> {
-  const scheduleReference = await getScopedSchedulesWithEmployees(session);
-  const supabase = getDataClient();
-  const settings = await readMutualSettings(session);
+// A partial page would make a real offer or one side of a swap disappear.
+async function readMutualRows<T>(query: PaginatedQuery<T>) {
+  const { data, error } = await fetchAllRows(query);
+  if (error) throw new Error("Could not load all mutual shifts.");
+  return data;
+}
 
-  if (!supabase) {
-    console.error("Mutuals snapshot unavailable: SUPABASE_SERVICE_ROLE_KEY is missing or invalid.");
-    return {
-      month,
-      schedules: scheduleReference?.schedules ?? [],
-      postings: [],
-      settings,
-    };
+// Our generated IDs are a prefix plus UUID. Keep each IN filter below 5 KB
+// and bound concurrent requests when a whole year's history is selected.
+async function readMutualRowsById<T>(ids: string[], query: (batch: string[]) => PaginatedQuery<T>) {
+  const rows: T[] = [];
+  const batchSize = 80;
+  for (let offset = 0; offset < ids.length; offset += 2 * batchSize) {
+    const pending = [readMutualRows(query(ids.slice(offset, offset + batchSize)))];
+    if (offset + batchSize < ids.length) {
+      pending.push(readMutualRows(query(ids.slice(offset + batchSize, offset + 2 * batchSize))));
+    }
+    for (const batch of await Promise.all(pending)) rows.push(...batch);
+  }
+  return rows;
+}
+
+type MutualYearRows = {
+  postingRows: MutualShiftPostingRow[];
+  applications: MutualShiftApplicationRow[];
+  postingDates: MutualShiftPostingDateRow[];
+  applicationDates: MutualShiftApplicationDateRow[];
+};
+
+async function readMutualYear(supabase: DataClient, month: string, session: AppSession): Promise<MutualYearRows> {
+  if (process.env.SCHWIFTY_MUTUAL_YEAR_RPC === "1") {
+    const { data, error } = await supabase.rpc("get_mutual_year_v1", {
+      p_email: session.email,
+      p_active_site_id: session.activeSiteId ?? null,
+      p_active_business_area_id: session.activeBusinessAreaId ?? null,
+      p_year: Number(month.slice(0, 4)),
+    });
+    if (error || !data) throw new Error("Could not load the mutual year.");
+    return data as MutualYearRows;
   }
 
+  // The year selects postings, not individual days. A Dec/Jan swap must show
+  // the complete exchange in either year, including all application dates.
   const { yearStart, yearEnd } = getYearBounds(month);
-  const postingIdsForMonthResult = await applySessionScope(
-    supabase
-    .from("mutual_shift_posting_dates")
-    .select("posting_id, swap_date, shift_kind, company_id, site_id, business_area_id"),
-    session,
-  )
-    .gte("swap_date", yearStart)
-    .lte("swap_date", yearEnd)
-    .order("swap_date");
+  const matches = await readMutualRows<{ posting_id: string }>(
+    applySessionScope(supabase.from("mutual_shift_posting_dates").select("posting_id"), session)
+      .gte("swap_date", yearStart)
+      .lte("swap_date", yearEnd)
+      .order("swap_date")
+      .order("posting_id"),
+  );
+  const postingIds = Array.from(new Set(matches.map(row => row.posting_id)));
+  if (!postingIds.length) return { postingRows: [], applications: [], postingDates: [], applicationDates: [] };
 
-  const postingIds = Array.from(
-    new Set(
-      ((postingIdsForMonthResult.data as MutualShiftPostingDateRow[] | null) ?? []).map((row) => row.posting_id),
+  const [postingRows, applicationRows, postingDates] = await Promise.all([
+    readMutualRowsById<MutualShiftPostingRow>(postingIds, ids =>
+      applySessionScope(
+        supabase.from("mutual_shift_postings")
+          .select("id, owner_employee_id, owner_schedule_id, status, month_key, accepted_application_id, owner_leader_approved_at, owner_leader_approved_by_name, applicant_leader_approved_at, applicant_leader_approved_by_name, created_at, company_id, site_id, business_area_id"),
+        session,
+      ).in("id", ids).order("created_at").order("id"),
     ),
+    readMutualRowsById<MutualShiftApplicationRow>(postingIds, ids =>
+      applySessionScope(
+        supabase.from("mutual_shift_applications")
+          .select("id, posting_id, applicant_employee_id, applicant_schedule_id, status, created_at, company_id, site_id, business_area_id"),
+        session,
+      ).in("posting_id", ids).order("created_at").order("id"),
+    ),
+    readMutualRowsById<MutualShiftPostingDateRow>(postingIds, ids =>
+      applySessionScope(
+        supabase.from("mutual_shift_posting_dates").select("posting_id, swap_date, shift_kind"),
+        session,
+      ).in("posting_id", ids).order("swap_date").order("posting_id"),
+    ),
+  ]);
+  // Merge the independently ordered batches and ignore orphaned applications.
+  postingRows.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+  const visibleIds = new Set(postingRows.map(row => row.id));
+  const applications = applicationRows.filter(row => visibleIds.has(row.posting_id));
+  const applicationDates = await readMutualRowsById<MutualShiftApplicationDateRow>(
+    applications.map(row => row.id),
+    ids => applySessionScope(
+      supabase.from("mutual_shift_application_dates").select("application_id, swap_date, shift_kind"),
+      session,
+    ).in("application_id", ids).order("swap_date").order("application_id"),
   );
 
-  if (postingIds.length === 0) {
-    return {
-      month,
-      schedules: scheduleReference?.schedules ?? [],
-      postings: [],
-      settings,
-    };
+  return { postingRows, applications, postingDates, applicationDates };
+}
+
+export async function getMutualsSnapshot(month: string, session: AppSession): Promise<MutualsSnapshot> {
+  const supabase = getDataClient();
+  if (!supabase || !session.companyId) {
+    return { month, schedules: [], postings: [], settings: DEFAULT_MUTUAL_SETTINGS };
   }
-
-  const [postingsResult, applicationsResult] = await Promise.all([
-    supabase
-      .from("mutual_shift_postings")
-      .select("id, owner_employee_id, owner_schedule_id, status, month_key, accepted_application_id, owner_leader_approved_at, owner_leader_approved_by_name, applicant_leader_approved_at, applicant_leader_approved_by_name, created_at, company_id, site_id, business_area_id")
-      .in("id", postingIds)
-      .order("created_at"),
-    supabase
-      .from("mutual_shift_applications")
-      .select("id, posting_id, applicant_employee_id, applicant_schedule_id, status, created_at, company_id, site_id, business_area_id")
-      .in("posting_id", postingIds)
-      .order("created_at"),
+  const [roster, settings, year] = await Promise.all([
+    getScopedSchedulesWithEmployees(session),
+    readMutualSettings(session),
+    readMutualYear(supabase, month, session),
   ]);
-  const applicationIds = ((applicationsResult.data as MutualShiftApplicationRow[] | null) ?? []).map((row) => row.id);
+  const schedules = roster?.schedules ?? [];
+  const { postingRows, applications, postingDates, applicationDates } = year;
+  if (!postingRows.length) return { month, schedules, postings: [], settings };
+  const employeeMap = getEmployeeMap(schedules);
+  const scheduleMap = Object.fromEntries(schedules.map(schedule => [schedule.id, schedule]));
 
-  const [postingDatesResult, applicationDatesResult] = await Promise.all([
-    postingIds.length > 0
-      ? supabase
-          .from("mutual_shift_posting_dates")
-          .select("posting_id, swap_date, shift_kind, company_id, site_id, business_area_id")
-          .in("posting_id", postingIds)
-          .order("swap_date")
-      : Promise.resolve({ data: [], error: null }),
-    applicationIds.length > 0
-      ? supabase
-          .from("mutual_shift_application_dates")
-          .select("application_id, swap_date, shift_kind, company_id, site_id, business_area_id")
-          .in("application_id", applicationIds)
-          .order("swap_date")
-      : Promise.resolve({ data: [], error: null }),
-  ]);
-
-  const employeeMap = getEmployeeMap(scheduleReference?.schedules ?? []);
-  const scheduleMap = Object.fromEntries(
-    (scheduleReference?.schedules ?? []).map((schedule) => [schedule.id, schedule]),
-  );
-
-  const postingDatesById = ((postingDatesResult.data as MutualShiftPostingDateRow[] | null) ?? []).reduce<
+  const postingDatesById = postingDates.reduce<
     Record<string, MutualShiftPostingDateRow[]>
   >((map, row) => {
     map[row.posting_id] ??= [];
@@ -2829,7 +2790,7 @@ export async function getMutualsSnapshot(month: string, session?: AppSession | n
     return map;
   }, {});
 
-  const applicationDatesById = ((applicationDatesResult.data as MutualShiftApplicationDateRow[] | null) ?? []).reduce<
+  const applicationDatesById = applicationDates.reduce<
     Record<string, MutualShiftApplicationDateRow[]>
   >((map, row) => {
     map[row.application_id] ??= [];
@@ -2837,7 +2798,7 @@ export async function getMutualsSnapshot(month: string, session?: AppSession | n
     return map;
   }, {});
 
-  const applicationsByPostingId = ((applicationsResult.data as MutualShiftApplicationRow[] | null) ?? []).reduce<
+  const applicationsByPostingId = applications.reduce<
     Record<string, MutualShiftApplication[]>
   >((map, row) => {
     const applicant = employeeMap[row.applicant_employee_id];
@@ -2862,7 +2823,7 @@ export async function getMutualsSnapshot(month: string, session?: AppSession | n
     return map;
   }, {});
 
-  const postings = ((postingsResult.data as MutualShiftPostingRow[] | null) ?? []).map<MutualShiftPosting>((row) => {
+  const postings = postingRows.map<MutualShiftPosting>((row) => {
     const owner = employeeMap[row.owner_employee_id];
     const ownerSchedule = scheduleMap[row.owner_schedule_id];
 
@@ -2893,7 +2854,7 @@ export async function getMutualsSnapshot(month: string, session?: AppSession | n
 
   return {
     month,
-    schedules: scheduleReference?.schedules ?? [],
+    schedules,
     postings,
     settings,
   };

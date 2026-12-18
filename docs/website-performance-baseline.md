@@ -102,3 +102,23 @@ Same synthetic roster, production build, and session RPC as Phase 1. Each scenar
 The loaders alone used 6 reads in one batch for My schedule, 13 in two batches for Team (including order), and 10 in one batch for Sub-schedule. My schedule read only the linked worker's 15 December assignments plus one November calendar boundary row, not the whole crew's 600 December assignments. Only display days go to the personal view. Team still reads scoped roster data to resolve visitors on the server; it sends only the selected crew and necessary visitors or partners to the grid. The full loan picker loads on demand.
 
 The loopback checks cover both session readers, unauthorized/stale sub links, archived and empty sub-schedules, default shift selection, 2,400 populated All shifts cells, and four print sheets. The loader fixture covers shift ordering, legacy assignment metadata, projections, visitors, and a synthetic Shift 2 June 2-4 Post 13 completion case. Before rollout, verify the live Supabase relationship used by the personal projection query, timing on Vercel and iPhone, and interactive filters, virtualization, loan creation, draft recovery, autosave and failure handling in staging. No Phase 2 migration or environment variable is needed.
+
+## Phase 3 local comparison
+
+Before: `38a5aea` with Personnel and Profile added to the benchmark. After: Phase 3 default loaders. Same synthetic roster, `SCHWIFTY_SESSION_RPC=1`, 25 ms simulated delay per read, one discarded warm-up then 20 full-document GETs per page per build. Times are p50 / p75 milliseconds to complete the response. Page HTTP reads include session and shell; loader batches do not. No failed measured requests. These are not live SQL or tap-to-usable measurements.
+
+| Page | Loader batches before / after | Page HTTP reads before / after | Decoded bytes before / after | Complete before | Complete after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mutuals (worker) | 5 / 3 | 11 / 11 | 75,126 / 75,126 | 179 / 181 | 114 / 117 |
+| Personnel (leader) | 2 / 1 | 11 / 11 | 698,723 / 698,680 | 103 / 104 | 72 / 74 |
+| Profile (worker) | 1 / 1 | 7 / 4 | 30,374 / 19,229 | 61 / 62 | 63 / 66 |
+
+Profile avoids the roster and returns about 37% fewer bytes, but its response time did not improve in this run. A profile with no linked employee needs no profile-specific queries. The page benchmark also verifies the password form and compares the Mutuals page and year-switch API across a December/January posting and an empty year.
+
+### Optional Mutuals reader
+
+Default: no migration needed. Empty years need one batch, years without applications two, and a typical populated year three. Large result sets require extra batches to paginate and bound URL length. The synthetic stress case with 1,001 postings and 1,001 applications used 59 reads in 17 batches. The optional grouped reader avoids those ID lists. Its mocked loader uses five reads in one batch including roster and settings. The benchmark deliberately keeps this option off; measure the real SQL on staging before enabling it in production.
+
+1. Run `NODE_PATH="$test_dir/node_modules" node --test tests/performance/mutual-year.cjs` using the disposable PGlite setup from Phase 1. This checks the actual SQL on synthetic data, including service-role permissions, organization boundaries, date ordering, multiple applications and more than 1,000 postings.
+2. Apply [the optional migration](../supabase/migrations/202612170002_mutual_year.sql) to staging. Set server-only `SCHWIFTY_MUTUAL_YEAR_RPC=1` on Preview and redeploy. This flag is independent of the session reader. Unset it and redeploy to revert. There is no automatic second read on error.
+3. Check both readers in separate requests on the same scoped accounts. Verify year changes, creating future postings, applying, approvals and cancellation, as well as the Profile shift and qualification joins, password flow and Personnel editing. Check Vercel and iPhone timing separately; the local benchmark uses no real accounts or writes.

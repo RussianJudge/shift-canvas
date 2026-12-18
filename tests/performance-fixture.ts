@@ -81,8 +81,15 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
   const table = url.pathname.split("/").at(-1)!;
   const params = url.searchParams;
   let rows = tables[table] ?? [];
+  const embedded = (alias: string, row: Row) => {
+    for (const [key, value] of params) {
+      if (key.startsWith(alias + ".") && "eq." + row[key.slice(alias.length + 1)] !== value) return false;
+    }
+    return true;
+  };
   for (const [key, condition] of params) {
     if (["select", "order", "offset", "limit"].includes(key)) continue;
+    if (key.startsWith("shift.") || key.startsWith("qualifications.")) continue;
     const dot = condition.indexOf(".");
     const value = condition.slice(dot + 1);
     const values = new Set(value.slice(1, -1).split(","));
@@ -100,13 +107,33 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
       }
     });
   }
+  const sortKeys = params.get("order")?.split(",").map(key => key.split(".")[0]);
+  if (sortKeys && (table.startsWith("mutual_shift_") || params.has("qualifications.employee_id"))) {
+    rows = [...rows].sort((a, b) => {
+      for (const key of sortKeys) {
+        const comparison = String(a[key]).localeCompare(String(b[key]));
+        if (comparison) return comparison;
+      }
+      return 0;
+    });
+  }
   const offset = Number(params.get("offset") ?? 0);
-  const results = table === "sub_schedule_assignments" && params.get("select")?.includes("sub:sub_schedules!")
-    ? rows.flatMap(row => {
-        const sub = tables.sub_schedules.find(s => s.id === row.sub_schedule_id);
-        return sub ? [{ ...row, sub }] : [];
-      })
-    : rows;
+  const select = params.get("select") ?? "";
+  let results: object[] = rows;
+  if (table === "employees" && select.includes("shift:schedules!schedule_id(")) {
+    results = rows.map(row => ({
+      ...row, shift: tables.schedules.find(s => s.id === row.schedule_id && embedded("shift", s)) ?? null,
+    }));
+  } else if (table === "competencies" && select.includes("qualifications:employee_competencies!competency_id!inner(")) {
+    results = rows.filter(row => tables.employee_competencies.some(
+      q => q.competency_id === row.id && embedded("qualifications", q),
+    ));
+  } else if (table === "sub_schedule_assignments" && select.includes("sub:sub_schedules!")) {
+    results = rows.flatMap(row => {
+      const sub = tables.sub_schedules.find(s => s.id === row.sub_schedule_id);
+      return sub ? [{ ...row, sub }] : [];
+    });
+  }
   const page = results.slice(offset, offset + Number(params.get("limit") ?? 1000));
   const range = page.length ? offset + "-" + (offset + page.length - 1) + "/*" : "*/*";
   return { table, page, range };

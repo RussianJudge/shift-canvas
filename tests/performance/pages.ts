@@ -11,6 +11,8 @@ const cases: [AppRole, string, string][] = [
   ["leader", "sub", "/schedule?schedule=sub%3Asub1&month=" + month],
   ["worker", "overtime", "/overtime?month=" + month],
   ["worker", "mutuals", "/mutuals?month=" + month],
+  ["leader", "personnel", "/personnel"],
+  ["worker", "profile", "/profile"],
   ["admin", "metrics", "/metrics?month=" + month],
 ];
 
@@ -91,7 +93,7 @@ async function main() {
   Object.assign(process.env, {
     NODE_ENV: "production", NEXT_PUBLIC_SUPABASE_URL: fixtureOrigin,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: "fixture", SUPABASE_SERVICE_ROLE_KEY: "fixture",
-    SHIFT_CANVAS_SESSION_SECRET: secret, RESEND_API_KEY: "", SCHWIFTY_PERF: "1",
+    SHIFT_CANVAS_SESSION_SECRET: secret, RESEND_API_KEY: "", SCHWIFTY_PERF: "1", SCHWIFTY_MUTUAL_YEAR_RPC: "0",
   });
   // Next inlines NEXT_PUBLIC_* at build time. Rewrite only the dedicated
   // benchmark build's sentinel origin and reject non-local fetches entirely.
@@ -190,8 +192,46 @@ async function main() {
     }
     console.log("Loopback fixture, warm full documents only. Session RPC:", rpc, "samples:", samples, "delay per read (ms):", delay);
     console.table(report);
+    const worker = { headers: { cookie: fixtureCookie("worker") } };
+    const unauthenticated = await realFetch(origin + "/api/mutuals?month=" + month);
+    assert.equal(unauthenticated.status, 401);
+    const missingMonth = await realFetch(origin + "/api/mutuals", worker);
+    assert.equal(missingMonth.status, 400);
+    tables.mutual_shift_posting_dates.push({
+      ...tables.mutual_shift_posting_dates[0], swap_date: "2027-01-02", shift_kind: "NIGHT",
+    });
+    for (const key of [month, "2027-06", "2028-01"]) {
+      const board = await realFetch(origin + "/mutuals?month=" + key, worker);
+      assert.equal(board.status, 200);
+      const html = await board.text();
+      const response = await realFetch(origin + "/api/mutuals?month=" + key, worker);
+      assert.equal(response.status, 200);
+      const snapshot = await response.json();
+      assert.equal(snapshot.month, key);
+      if (key.startsWith("2028")) {
+        assert.deepEqual(snapshot.postings, []);
+        assert.match(html, /No open mutuals\./);
+      } else {
+        assert.equal(snapshot.postings.length, 1);
+        assert.deepEqual(snapshot.postings[0].dates, ["2026-12-31", "2027-01-02"]);
+        assert.deepEqual(snapshot.postings[0].applications[0].dates, ["2027-01-01"]);
+        assert.match(html, /Dec 31, 2026/);
+        assert.match(html, /Jan 2, 2027/);
+        assert.match(html, /Jan 1, 2027/);
+      }
+    }
+    const profile = await realFetch(origin + "/profile", worker);
+    const profileHtml = await profile.text();
+    assert.match(profileHtml, /0, Fixture/);
+    assert.match(profileHtml, /Send password link/);
+    assert.doesNotMatch(profileHtml, /1, Fixture/);
     const leader = tables.profiles.find(p => p.role === "leader")!;
     leader.employee_id = leader.schedule_id = null;
+    const unlinked = await realFetch(origin + "/profile", { headers: { cookie: fixtureCookie("leader") } });
+    const unlinkedHtml = await unlinked.text();
+    assert.match(unlinkedHtml, /No assigned shift/);
+    assert.match(unlinkedHtml, /Send password link/);
+    console.log("Mutual year page/API parity and linked/unlinked profile checks passed.");
     async function teamPage(schedule = "", role: AppRole = "leader") {
       scheduleLoads.length = 0;
       const response = await realFetch(origin + "/schedule?scope=team&month=" + month + schedule, {
