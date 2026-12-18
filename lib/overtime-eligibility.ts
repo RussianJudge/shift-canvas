@@ -1,4 +1,3 @@
-import { parseMutualAssignmentNote } from "@/lib/mutuals";
 import { getScheduleById, shiftForDate } from "@/lib/scheduling";
 import type { Employee, SchedulerSnapshot } from "@/lib/types";
 
@@ -63,19 +62,29 @@ export function isPostingInThePast(dates: string[], today: string) {
   return Boolean(latest) && latest < today;
 }
 
-function hasMutualAssignmentOnDate(snapshot: SchedulerSnapshot, employeeId: string, date: string) {
-  return snapshot.assignments.some(
-    (assignment) =>
-      assignment.employeeId === employeeId &&
-      assignment.date === date &&
-      Boolean(parseMutualAssignmentNote(assignment.notes).postingId),
-  );
+export function buildOvertimeConflicts(snapshot: Pick<SchedulerSnapshot, "assignments" | "subScheduleAssignments">) {
+  const conflicts = new Map<string, OvertimeBlocker>();
+  for (const row of snapshot.subScheduleAssignments) {
+    if (row.competencyId || row.timeCodeId) conflicts.set(`${row.employeeId}:${row.date}`, "sub-schedule-on-date");
+  }
+  for (const row of snapshot.assignments) {
+    const key = `${row.employeeId}:${row.date}`;
+    // A mutual is protected even without an assigned post. Retain the server's
+    // conservative treatment of legacy MUT markers without a posting id.
+    if (row.notes?.startsWith("MUT|")) {
+      conflicts.set(key, "mutual-on-date");
+    } else if ((row.competencyId || row.timeCodeId) && conflicts.get(key) !== "mutual-on-date") {
+      conflicts.set(key, "assigned-on-date");
+    }
+  }
+  return conflicts;
 }
 
 export function findOvertimeBlocker(
   employee: Employee,
   posting: OvertimePostingTarget,
   snapshot: SchedulerSnapshot,
+  conflicts = buildOvertimeConflicts(snapshot),
 ): OvertimeBlocker | null {
   if (posting.competencyId && !employee.competencyIds.includes(posting.competencyId)) {
     return "not-qualified";
@@ -84,31 +93,8 @@ export function findOvertimeBlocker(
   const employeeSchedule = getScheduleById(snapshot, employee.scheduleId);
 
   for (const date of posting.dates) {
-    if (hasMutualAssignmentOnDate(snapshot, employee.id, date)) {
-      return "mutual-on-date";
-    }
-
-    const hasExistingAssignment = snapshot.assignments.some(
-      (assignment) =>
-        assignment.employeeId === employee.id &&
-        assignment.date === date &&
-        Boolean(assignment.competencyId || assignment.timeCodeId),
-    );
-
-    if (hasExistingAssignment) {
-      return "assigned-on-date";
-    }
-
-    const hasExistingSubScheduleAssignment = snapshot.subScheduleAssignments.some(
-      (assignment) =>
-        assignment.employeeId === employee.id &&
-        assignment.date === date &&
-        Boolean(assignment.competencyId || assignment.timeCodeId),
-    );
-
-    if (hasExistingSubScheduleAssignment) {
-      return "sub-schedule-on-date";
-    }
+    const blocker = conflicts.get(`${employee.id}:${date}`);
+    if (blocker) return blocker;
 
     if (shiftForDate(employeeSchedule, date) !== "OFF") {
       return "regular-shift";
@@ -130,6 +116,7 @@ export function canBeNotifiedAboutPosting(
   employee: Employee,
   posting: OvertimePostingTarget,
   snapshot: SchedulerSnapshot,
+  conflicts?: ReturnType<typeof buildOvertimeConflicts>,
 ) {
-  return findOvertimeBlocker(employee, posting, snapshot) === null;
+  return findOvertimeBlocker(employee, posting, snapshot, conflicts) === null;
 }

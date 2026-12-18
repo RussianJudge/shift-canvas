@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildOvertimeAssignmentCounts, buildOvertimeClaimIndex } from "../lib/overtime-indexes";
+import { getMonthDays, getExtendedMonthDays } from "../lib/scheduling";
 
 import {
   buildCompletedSetCoverage,
+  getWorkedSets,
   buildShortfallKey,
   findOvertimeShortfalls,
   getOpenSlotDates,
@@ -76,6 +79,72 @@ function snapshot(overrides: Partial<SchedulerSnapshot> = {}): SchedulerSnapshot
 function firstSetCoverage(source: SchedulerSnapshot) {
   return buildCompletedSetCoverage(source).filter((entry) => entry.dates[0] <= "2026-09-04");
 }
+
+test("four crews: one staffing pass and 1,200 counts give exactly the original coverage", () => {
+  const competencies = Array.from({ length: 20 }, (_, i) => ({ ...COMPETENCY, id: "post" + i }));
+  const schedules = ["01", "04", "07", "10"].map((day, i) => ({
+    ...SCHEDULE, id: "team" + i, startDate: "2026-09-" + day, dayShiftDays: 3, nightShiftDays: 3,
+    offDays: 6, competencyIds: competencies.map(c => c.id),
+  }));
+  const source = snapshot({ competencies, schedules });
+  source.completedSets = schedules.flatMap(team =>
+    getWorkedSets(team, getMonthDays(source.month), getExtendedMonthDays(source.month)).map(set => ({
+      scheduleId: team.id, month: set.dates[0].slice(0, 7), startDate: set.dates[0], endDate: set.dates.at(-1)!,
+    })),
+  );
+  source.assignments = source.completedSets.flatMap(set =>
+    getExtendedMonthDays(source.month).filter(day => day.date >= set.startDate && day.date <= set.endDate)
+      .flatMap(day => staffed(day.date, 40).map((row, i) => ({
+        ...row, scheduleId: set.scheduleId, competencyId: competencies[i % 17].id,
+      }))),
+  );
+  assert.equal(source.assignments.length, 2640);
+  // Reference implementation: a full scan per post per date.
+  const expected = buildCompletedSetCoverage(source, (target, date) =>
+    source.assignments.reduce((sum, row) => sum + Number(
+      row.scheduleId === target.scheduleId && row.date === date && row.competencyId === target.competencyId,
+    ), 0),
+  );
+  let reads = 0;
+  let lookups = 0;
+  const rows = new Proxy(source.assignments, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && /^\d+$/.test(prop)) reads++;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const count = buildOvertimeAssignmentCounts(rows);
+  const actual = buildCompletedSetCoverage({ ...source, assignments: rows }, (target, date) => {
+    lookups++;
+    return count(target, date);
+  });
+  assert.deepEqual(actual, expected);
+  assert.equal(reads, 2640);
+  assert.equal(lookups, 1200);
+});
+
+test("manual staffing separates schedules, sub-schedules, time codes and competencies", () => {
+  const [row] = staffed("2026-09-01", 1);
+  const code = { ...row, competencyId: null, timeCodeId: row.competencyId };
+  const count = buildOvertimeAssignmentCounts([row, code, code], [{ ...row, id: "sub", subScheduleId: row.scheduleId }]);
+  assert.equal(count(row, row.date), 1);
+  assert.equal(count(code, code.date), 2);
+  assert.equal(count({ ...row, scheduleId: null, subScheduleId: row.scheduleId }, row.date), 1);
+  assert.equal(count({ ...code, scheduleId: null, subScheduleId: row.scheduleId }, row.date), 0);
+});
+
+test("index groups manual slots by claimant and generated shifts in segment order", () => {
+  const [one] = staffed("2026-09-01", 1);
+  const claim = { ...one, id: "a", employeeId: "one", manualPostingId: "posting" };
+  const index = buildOvertimeClaimIndex([
+    { ...claim, date: "2026-09-03" }, claim, { ...claim, employeeId: "two" },
+    { ...claim, manualPostingId: null, employeeId: "other", scheduleId: "team2" },
+  ]);
+  assert.deepEqual([...index.byManualPosting.get("posting")!], ["one", "two"]);
+  assert.deepEqual([...index.datesByEmployee(one.scheduleId, one.competencyId!, ["2026-09-01", "2026-09-03"])], [
+    ["one", ["2026-09-01", "2026-09-03"]], ["two", ["2026-09-01"]],
+  ]);
+});
 
 test("a completed set reports each segment's shortfall per date", () => {
   const [day, night] = firstSetCoverage(snapshot());

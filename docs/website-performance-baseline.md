@@ -122,3 +122,30 @@ Default: no migration needed. Empty years need one batch, years without applicat
 1. Run `NODE_PATH="$test_dir/node_modules" node --test tests/performance/mutual-year.cjs` using the disposable PGlite setup from Phase 1. This checks the actual SQL on synthetic data, including service-role permissions, organization boundaries, date ordering, multiple applications and more than 1,000 postings.
 2. Apply [the optional migration](../supabase/migrations/202612170002_mutual_year.sql) to staging. Set server-only `SCHWIFTY_MUTUAL_YEAR_RPC=1` on Preview and redeploy. This flag is independent of the session reader. Unset it and redeploy to revert. There is no automatic second read on error.
 3. Check both readers in separate requests on the same scoped accounts. Verify year changes, creating future postings, applying, approvals and cancellation, as well as the Profile shift and qualification joins, password flow and Personnel editing. Check Vercel and iPhone timing separately; the local benchmark uses no real accounts or writes.
+
+## Phase 4 local comparison
+
+Worker Overtime, same synthetic four-crew fixture and session RPC, production build, one warm-up then 20 full documents per run, 25 ms simulated delay per database request. Batches exclude session and shell. Page HTTP reads include them. Response times are p50 / p75 milliseconds, not iPhone tap-to-usable time or live SQL latency.
+
+| Version | Loader batches | Page HTTP reads | Decoded bytes | Complete |
+| --- | ---: | ---: | ---: | ---: |
+| Phase 3 (`c56cd56`) | 5 | 21 | 758,406 | 187 / 187 |
+| Phase 4 default | 2 | 20 | 501,804 | 106 / 107 |
+| Phase 4 optional month RPC | 2 | 18 | 501,804 | 107 / 108 |
+
+The default path overlaps month discovery with roster reads, then partitions the scoped employee list into at most three concurrent assignment reads at a time. The fixture has 2,400 in-month and 480 boundary rows. Dense partitions still paginate and larger rosters require additional groups. The browser gets the assignment fields needed for coverage, swaps and conflict checks, not arbitrary main-grid notes. The fixture had no future claims, so removing that read saved almost no bytes here. My Claims now reads one employee only when opened (one read for workers, plus a scoped roster check for managers).
+
+The separate coverage test compares every segment against the original scan: 2,640 rows read once plus 1,200 keyed counts instead of 3,168,000 row inspections. `npm run test:perf` exercises real loaders and server actions with isolated transport. The component test stubs action results and router refresh. Refresh remains explicit: successful actions revalidate affected paths but return no updated board, and a timeout can have an unknown outcome. The modal independently reads fresh claims after mutations.
+
+### Optional Overtime reader
+
+1. The default path needs no migration. To exercise the additional tests, use the disposable directory from Phase 1:
+
+   ```sh
+   npm install --prefix "$test_dir" --ignore-scripts jsdom@26.1.0
+   NODE_PATH="$test_dir/node_modules" node --test tests/performance/overtime-months.cjs
+   NODE_PATH="$test_dir/node_modules" node --import tsx --test tests/performance/overtime-panel.cjs
+   ```
+
+2. Apply [the month lookup migration](../supabase/migrations/202612170003_overtime_months.sql) to staging before enabling server-only `SCHWIFTY_OVERTIME_MONTHS_RPC=1` on Preview. Redeploy. This trades three paginated picker reads for one distinct month array. The local benchmark simulates the RPC response; PGlite tests its actual SQL and permissions. Verify results and timing with real scoped data before production. Unset the flag and redeploy to roll back.
+3. Hosted/device checks still needed: test month and filter retention, claim and release from both surfaces, actual Schedule updates, cancellation notices, and two people attempting the last available slot. The concurrent action fixture covers two available slots, not database isolation. This change does not make assignment and claim writes transactional.

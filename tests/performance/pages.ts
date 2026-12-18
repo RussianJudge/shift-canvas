@@ -41,6 +41,8 @@ async function main() {
   assert(Number.isFinite(delay) && delay >= 0 && delay <= 500);
   const tables = makeFixtures();
   const rpc = process.env.SCHWIFTY_SESSION_RPC === "1";
+  const overtimeRpc = process.env.SCHWIFTY_OVERTIME_MONTHS_RPC === "1";
+  let futureReads = 0;
   let sessionGate: Promise<void> | undefined;
   let optionsGate: Promise<void> | undefined;
   let failSession = false;
@@ -48,7 +50,11 @@ async function main() {
   const database = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
     const sessionRead = rpc && req.method === "POST" && url.pathname === "/rest/v1/rpc/get_workspace_session_v1";
-    if (!sessionRead && (!url.pathname.startsWith("/rest/v1/") || !["GET", "HEAD"].includes(req.method ?? ""))) {
+    const monthsRead = overtimeRpc && req.method === "POST" && url.pathname === "/rest/v1/rpc/get_overtime_months_v1";
+    if (url.pathname === "/rest/v1/overtime_claims" && url.searchParams.get("assignment_date")?.startsWith("gt.")) {
+      futureReads++;
+    }
+    if (!sessionRead && !monthsRead && (!url.pathname.startsWith("/rest/v1/") || !["GET", "HEAD"].includes(req.method ?? ""))) {
       res.writeHead(405).end();
       return;
     }
@@ -57,7 +63,9 @@ async function main() {
       await optionsGate;
     }
     let result;
-    if (sessionRead) {
+    if (monthsRead) {
+      result = { page: [month], range: "0-0/*" };
+    } else if (sessionRead) {
       await sessionGate;
       let body = "";
       for await (const chunk of req) body += chunk;
@@ -94,6 +102,7 @@ async function main() {
     NODE_ENV: "production", NEXT_PUBLIC_SUPABASE_URL: fixtureOrigin,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: "fixture", SUPABASE_SERVICE_ROLE_KEY: "fixture",
     SHIFT_CANVAS_SESSION_SECRET: secret, RESEND_API_KEY: "", SCHWIFTY_PERF: "1", SCHWIFTY_MUTUAL_YEAR_RPC: "0",
+    SCHWIFTY_OVERTIME_MONTHS_RPC: overtimeRpc ? "1" : "0",
   });
   // Next inlines NEXT_PUBLIC_* at build time. Rewrite only the dedicated
   // benchmark build's sentinel origin and reject non-local fetches entirely.
@@ -169,6 +178,11 @@ async function main() {
         assert.ok(!body.includes("NEXT_REDIRECT") && body.includes("workspace-content"), name + " shell");
         assert.ok(reads > 0, "expected loopback reads");
         assert.equal(failures, 0, name + " failed loader");
+        if (name === "overtime") {
+          assert.equal(futureReads, 0);
+          assert.ok(!body.includes("futureOvertimeClaims"));
+          assert.match(body, /My claims/);
+        }
         assert.deepEqual(sessions, [rpc ? 1 : 6], name + " session reads");
         if (path.startsWith("/schedule?")) {
           assert.deepEqual(scheduleLoads, ["schedule." + (name === "personal" ? "mine" : name)]);

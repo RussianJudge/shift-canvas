@@ -6,6 +6,7 @@ import {
   getWorkedSetDays,
   shiftForDate,
 } from "@/lib/scheduling";
+import { buildOvertimeAssignmentCounts } from "@/lib/overtime-indexes";
 import type { Competency, Schedule, SchedulerSnapshot, ShiftKind } from "@/lib/types";
 
 type WorkingShiftKind = Exclude<ShiftKind, "OFF">;
@@ -68,32 +69,6 @@ export function getWorkedSets(
   return sets;
 }
 
-export function countScheduleAssignmentsForTarget({
-  assignments,
-  scheduleId,
-  date,
-  competencyId,
-  timeCodeId = null,
-}: {
-  assignments: SchedulerSnapshot["assignments"];
-  scheduleId: string;
-  date: string;
-  competencyId: string | null;
-  timeCodeId?: string | null;
-}) {
-  return assignments.reduce(
-    (count, assignment) =>
-      count +
-      Number(
-        assignment.scheduleId === scheduleId &&
-          assignment.date === date &&
-          ((competencyId && assignment.competencyId === competencyId) ||
-            (timeCodeId && assignment.timeCodeId === timeCodeId)),
-      ),
-    0,
-  );
-}
-
 export type SegmentCoverage = {
   schedule: Schedule;
   setStart: string;
@@ -115,7 +90,10 @@ export type SegmentCoverage = {
  * overtime shortfall — the Overtime board renders from it and the server
  * notifies from it, so the two cannot disagree about what is open.
  */
-export function buildCompletedSetCoverage(snapshot: SchedulerSnapshot): SegmentCoverage[] {
+export function buildCompletedSetCoverage(
+  snapshot: SchedulerSnapshot,
+  countAssignments = buildOvertimeAssignmentCounts(snapshot.assignments),
+): SegmentCoverage[] {
   const monthDays = getMonthDays(snapshot.month);
   const extendedMonthDays = getExtendedMonthDays(snapshot.month);
   const completedSetRangeKeys = new Set(snapshot.completedSets.map(createSetRangeKeyFromEntry));
@@ -139,16 +117,10 @@ export function buildCompletedSetCoverage(snapshot: SchedulerSnapshot): SegmentC
         }
 
         for (const competency of scheduleCompetencies) {
-          const missingSlotsByDate = segment.dates.map((date) => {
-            const filledCount = countScheduleAssignmentsForTarget({
-              assignments: snapshot.assignments,
-              scheduleId: schedule.id,
-              date,
-              competencyId: competency.id,
-            });
-
-            return Math.max(0, competency.requiredStaff - filledCount);
-          });
+          const target = { scheduleId: schedule.id, competencyId: competency.id };
+          const missingSlotsByDate = segment.dates.map((date) =>
+            Math.max(0, competency.requiredStaff - countAssignments(target, date)),
+          );
           const filledCells =
             segment.dates.length * competency.requiredStaff -
             missingSlotsByDate.reduce((sum, value) => sum + value, 0);

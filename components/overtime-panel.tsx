@@ -9,6 +9,7 @@ import {
   claimOvertimePosting,
   createManualOvertimePosting,
   deleteManualOvertimePosting,
+  loadMyOvertimeClaims,
   releaseOvertimePosting,
 } from "@/app/actions";
 import { AppDateSelector } from "@/components/app-date-selector";
@@ -17,14 +18,15 @@ import { Button } from "@/components/ui/button";
 import { Select, TextInput } from "@/components/ui/field";
 import { Modal } from "@/components/ui/modal";
 import { parseOvertimeAssignmentNote, resolveDefaultClaimingEmployeeId } from "@/lib/overtime";
+import { buildOvertimeAssignmentCounts, buildOvertimeClaimIndex } from "@/lib/overtime-indexes";
 import {
+  buildOvertimeConflicts,
   describeOvertimeBlocker,
   findOvertimeBlocker,
   isPostingInThePast,
 } from "@/lib/overtime-eligibility";
 import {
   buildCompletedSetCoverage,
-  countScheduleAssignmentsForTarget,
   getOpenSlotDates,
 } from "@/lib/overtime-shortfalls";
 import {
@@ -135,18 +137,6 @@ type OvertimePosting = {
   swapEmployeeName: string | null;
 };
 
-type AssignmentMeta = {
-  claimantEmployeeId: string | null;
-  claimedCompetencyId: string | null;
-  coverageCompetencyId: string | null;
-  swapEmployeeId: string | null;
-  originalCompetencyId: string | null;
-};
-
-/** Parses overtime note metadata off assignment rows for claimed postings. */
-function parseAssignmentMeta(note: string | null | undefined): AssignmentMeta {
-  return parseOvertimeAssignmentNote(note);
-}
 
 function safePostingText(value: string, fallback: string) {
   return value.startsWith("OT|") ? fallback : value;
@@ -321,6 +311,7 @@ function getClaimStatus(
   posting: OvertimePosting,
   snapshot: SchedulerSnapshot,
   today: string,
+  conflicts: ReturnType<typeof buildOvertimeConflicts>,
 ) {
   // Workers can only claim OT that sits on their scheduled days off and does not
   // conflict with any existing assignment already on the calendar.
@@ -342,7 +333,7 @@ function getClaimStatus(
 
   // The blocking rules live in lib/overtime-eligibility so the server can apply
   // exactly the same ones when it decides who to notify about a new posting.
-  const blocker = findOvertimeBlocker(employee, posting, snapshot);
+  const blocker = findOvertimeBlocker(employee, posting, snapshot, conflicts);
 
   if (blocker) {
     return { canClaim: false, blocking: true, reason: describeOvertimeBlocker(blocker) };
@@ -600,18 +591,42 @@ type OvertimeCalendarPosting = {
 };
 
 function MyOvertimeClaimsModal({
-  claims,
+  employeeId,
+  formatClaim,
+  onRetry,
+  releaseMessage,
   employeeName,
   onClose,
   onRelease,
   releasingClaimId,
 }: {
-  claims: MyOvertimeClaimRow[];
+  employeeId: string;
+  formatClaim: (claim: OvertimeClaim) => MyOvertimeClaimRow;
+  onRetry: () => void;
+  releaseMessage: string;
   employeeName: string;
   onClose: () => void;
   onRelease: (claim: MyOvertimeClaimRow) => void;
   releasingClaimId: string | null;
 }) {
+  const [result, setResult] = useState<Awaited<ReturnType<typeof loadMyOvertimeClaims>> | null>(null);
+  useEffect(() => {
+    // The modal is keyed by employee and request. Neither a previous identity
+    // nor a response that arrives after closing may populate the next list.
+    let active = true;
+    void withClaimTimeout(loadMyOvertimeClaims(employeeId)).then(
+      response => { if (active) setResult(response); },
+      () => { if (active) setResult({ ok: false }); },
+    );
+    return () => { active = false; };
+  }, [employeeId]);
+
+  const claims = result?.ok
+    ? result.claims.map(formatClaim).sort((a, b) =>
+        a.date.localeCompare(b.date) || a.assignmentLabel.localeCompare(b.assignmentLabel),
+      )
+    : [];
+
   return (
     <Modal
       open
@@ -628,7 +643,15 @@ function MyOvertimeClaimsModal({
         </Button>
       }
     >
-      {claims.length > 0 ? (
+      {releaseMessage ? <p role="status">{releaseMessage}</p> : null}
+      {!result ? (
+        <div className="empty-state" role="status">Loading future claims...</div>
+      ) : !result.ok ? (
+        <div className="empty-state" role="alert">
+          <strong>Could not load future claims.</strong>
+          <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>
+        </div>
+      ) : claims.length > 0 ? (
         <div className="overtime-modal-list">
           {claims.map((claim) => (
             <div key={claim.id} className="overtime-modal-list__row">
@@ -1025,12 +1048,10 @@ export function OvertimePanel({
   snapshot,
   availableMonths,
   viewer,
-  futureOvertimeClaims,
 }: {
   snapshot: SchedulerSnapshot;
   availableMonths: string[];
   viewer: AppSession;
-  futureOvertimeClaims: OvertimeClaim[];
 }) {
   // The board is built from snapshot state only; claiming/releasing triggers a
   // server refresh instead of trying to locally simulate every OT side effect.
@@ -1052,7 +1073,7 @@ export function OvertimePanel({
   const [claimActionState, setClaimActionState] = useState<ClaimActionState>({});
   const [optimisticClaimOverrides, setOptimisticClaimOverrides] = useState<Record<string, OptimisticClaimOverride>>({});
   const [releasingClaimId, setReleasingClaimId] = useState<string | null>(null);
-  const [optimisticallyReleasedClaimIds, setOptimisticallyReleasedClaimIds] = useState<string[]>([]);
+  const [claimsRevision, setClaimsRevision] = useState(0);
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
   const [isMyClaimsModalOpen, setIsMyClaimsModalOpen] = useState(false);
   const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
@@ -1092,17 +1113,7 @@ export function OvertimePanel({
 
   const employeeMap = useMemo(() => getEmployeeMap(snapshot.schedules), [snapshot.schedules]);
   const assignmentIndex = useMemo(() => buildAssignmentIndex(snapshot.assignments), [snapshot.assignments]);
-  const assignmentMetaIndex = useMemo(
-    () =>
-      snapshot.assignments.reduce<Record<string, AssignmentMeta>>((map, assignment) => {
-        map[createAssignmentKey(assignment.scheduleId, assignment.employeeId, assignment.date)] = parseAssignmentMeta(
-          assignment.notes,
-        );
-        return map;
-      }, {}),
-    [snapshot.assignments],
-  );
-  const monthDays = useMemo(() => getMonthDays(snapshot.month), [snapshot.month]);
+  const conflicts = useMemo(() => buildOvertimeConflicts(snapshot), [snapshot]);
   const allEmployees = useMemo(
     () =>
       snapshot.schedules
@@ -1128,42 +1139,20 @@ export function OvertimePanel({
   );
   useEffect(() => {
     setOptimisticClaimOverrides({});
-    setOptimisticallyReleasedClaimIds([]);
   }, [snapshot.assignments, snapshot.manualOvertimePostings, snapshot.overtimeClaims]);
-  const futureClaimRows = useMemo<MyOvertimeClaimRow[]>(
-    () =>
-      futureOvertimeClaims
-        .filter((claim) => claim.employeeId === claimingEmployeeId)
-        .filter((claim) => !optimisticallyReleasedClaimIds.includes(claim.id))
-        .map((claim) => {
-          const schedule = claim.scheduleId ? scheduleMap[claim.scheduleId] : null;
-          const subSchedule = claim.subScheduleId ? subScheduleMap[claim.subScheduleId] : null;
-          const competency = claim.competencyId ? competencyMap[claim.competencyId] : null;
-          const timeCode = claim.timeCodeId ? timeCodeMap[claim.timeCodeId] : null;
-
-          return {
-            id: claim.id,
-            scheduleId: claim.scheduleId,
-            subScheduleId: claim.subScheduleId ?? null,
-            employeeId: claim.employeeId,
-            competencyId: claim.competencyId,
-            timeCodeId: claim.timeCodeId ?? null,
-            date: claim.date,
-            targetLabel: subSchedule?.name ?? (schedule ? `Shift ${schedule.name}` : "Overtime"),
-            assignmentLabel: competency?.code ?? timeCode?.code ?? "Overtime",
-          };
-        })
-        .sort((left, right) => left.date.localeCompare(right.date) || left.assignmentLabel.localeCompare(right.assignmentLabel)),
-    [
-      claimingEmployeeId,
-      competencyMap,
-      futureOvertimeClaims,
-      optimisticallyReleasedClaimIds,
-      scheduleMap,
-      subScheduleMap,
-      timeCodeMap,
-    ],
-  );
+  function formatClaim(claim: OvertimeClaim): MyOvertimeClaimRow {
+    const schedule = claim.scheduleId ? scheduleMap[claim.scheduleId] : null;
+    const subSchedule = claim.subScheduleId ? subScheduleMap[claim.subScheduleId] : null;
+    const competency = claim.competencyId ? competencyMap[claim.competencyId] : null;
+    const timeCode = claim.timeCodeId ? timeCodeMap[claim.timeCodeId] : null;
+    return {
+      ...claim,
+      subScheduleId: claim.subScheduleId ?? null,
+      timeCodeId: claim.timeCodeId ?? null,
+      targetLabel: subSchedule?.name ?? (schedule ? `Shift ${schedule.name}` : "Overtime"),
+      assignmentLabel: competency?.code ?? timeCode?.code ?? "Overtime",
+    };
+  }
   const availableSubSchedules = useMemo(
     () => snapshot.subSchedules.filter((subSchedule) => !subSchedule.isArchived),
     [snapshot.subSchedules],
@@ -1296,43 +1285,22 @@ export function OvertimePanel({
 
   const postings = useMemo<OvertimePosting[]>(() => {
     const nextPostings: OvertimePosting[] = [];
-    const selectedEmployeeClaims = snapshot.overtimeClaims.filter((claim) => claim.employeeId === claimingEmployeeId);
+    const countAssignments = buildOvertimeAssignmentCounts(snapshot.assignments, snapshot.subScheduleAssignments);
+    const claims = buildOvertimeClaimIndex(snapshot.overtimeClaims);
 
-    for (const coverage of buildCompletedSetCoverage(snapshot)) {
+    for (const coverage of buildCompletedSetCoverage(snapshot, countAssignments)) {
       const { schedule, competency, maxMissing, staffedPeople } = coverage;
       const segment = { shiftKind: coverage.shiftKind };
       const setDates = coverage.dates;
-      const claimedDates = selectedEmployeeClaims
-        .filter(
-          (claim) =>
-            claim.scheduleId === schedule.id &&
-            claim.competencyId === competency.id &&
-            setDates.includes(claim.date),
-        )
-        .map((claim) => claim.date)
-        .sort();
+      const claimDatesByEmployee = claims.datesByEmployee(schedule.id, competency.id, setDates);
 
-      const claimDatesByEmployee = snapshot.overtimeClaims.reduce<Record<string, string[]>>((map, claim) => {
-        if (
-          claim.scheduleId === schedule.id &&
-          claim.competencyId === competency.id &&
-          setDates.includes(claim.date)
-        ) {
-          map[claim.employeeId] ??= [];
-          map[claim.employeeId].push(claim.date);
-        }
-
-        return map;
-      }, {});
-
-      for (const [employeeId, employeeDates] of Object.entries(claimDatesByEmployee)) {
-        const orderedDates = setDates.filter((date) => employeeDates.includes(date));
+      for (const [employeeId, orderedDates] of claimDatesByEmployee) {
         const claimEmployee = employeeMap[employeeId];
-        const assignmentMeta = orderedDates[0]
-          ? assignmentMetaIndex[createAssignmentKey(schedule.id, employeeId, orderedDates[0])]
-          : undefined;
-        const coverageCompetencyId = assignmentMeta?.coverageCompetencyId ?? competency.id;
-        const coverageCompetency = snapshot.competencies.find((entry) => entry.id === coverageCompetencyId);
+        const assignmentMeta = parseOvertimeAssignmentNote(
+          assignmentIndex[createAssignmentKey(schedule.id, employeeId, orderedDates[0])]?.notes,
+        );
+        const coverageCompetencyId = assignmentMeta.coverageCompetencyId ?? competency.id;
+        const coverageCompetency = competencyMap[coverageCompetencyId];
         const swapEmployeeId = assignmentMeta?.swapEmployeeId ?? null;
         const swapEmployee = swapEmployeeId ? employeeMap[swapEmployeeId] : null;
         let currentRun: string[] = [];
@@ -1475,7 +1443,7 @@ export function OvertimePanel({
         });
 
         for (const candidate of candidateEntries) {
-          const offeredCompetency = snapshot.competencies.find((entry) => entry.id === candidate.competencyId);
+          const offeredCompetency = competencyMap[candidate.competencyId];
 
           if (!offeredCompetency) {
             continue;
@@ -1516,51 +1484,17 @@ export function OvertimePanel({
     }
 
     for (const manualPosting of snapshot.manualOvertimePostings) {
-      const schedule = manualPosting.scheduleId
-        ? snapshot.schedules.find((entry) => entry.id === manualPosting.scheduleId) ?? null
-        : null;
-      const subSchedule = manualPosting.subScheduleId
-        ? snapshot.subSchedules.find((entry) => entry.id === manualPosting.subScheduleId) ?? null
-        : null;
-      const competency = manualPosting.competencyId
-        ? snapshot.competencies.find((entry) => entry.id === manualPosting.competencyId) ?? null
-        : null;
-      const timeCode = manualPosting.timeCodeId
-        ? snapshot.timeCodes.find((entry) => entry.id === manualPosting.timeCodeId) ?? null
-        : null;
+      const schedule = manualPosting.scheduleId ? scheduleMap[manualPosting.scheduleId] : null;
+      const subSchedule = manualPosting.subScheduleId ? subScheduleMap[manualPosting.subScheduleId] : null;
+      const competency = manualPosting.competencyId ? competencyMap[manualPosting.competencyId] : null;
+      const timeCode = manualPosting.timeCodeId ? timeCodeMap[manualPosting.timeCodeId] : null;
 
       if ((!schedule && !subSchedule) || (!competency && !timeCode) || manualPosting.dates.length === 0) {
         continue;
       }
 
-      const filledCells = manualPosting.dates.reduce((count, date) => {
-        if (schedule) {
-          const filledCount = countScheduleAssignmentsForTarget({
-            assignments: snapshot.assignments,
-            scheduleId: schedule.id,
-            date,
-            competencyId: competency?.id ?? null,
-            timeCodeId: timeCode?.id ?? null,
-          });
-
-          return count + filledCount;
-        }
-
-        const filledCount = snapshot.subScheduleAssignments.filter(
-          (assignment) =>
-            assignment.subScheduleId === subSchedule?.id &&
-            assignment.date === date &&
-            ((competency && assignment.competencyId === competency.id) ||
-              (timeCode && assignment.timeCodeId === timeCode.id)),
-        ).length;
-
-        return count + filledCount;
-      }, 0);
-
-      const claimsForPosting = snapshot.overtimeClaims.filter(
-        (claim) => claim.manualPostingId === manualPosting.id,
-      );
-      const claimedEmployeeIds = Array.from(new Set(claimsForPosting.map((claim) => claim.employeeId)));
+      const filledCells = manualPosting.dates.reduce((count, date) => count + countAssignments(manualPosting, date), 0);
+      const claimedEmployeeIds = Array.from(claims.byManualPosting.get(manualPosting.id) ?? []);
       const claimedByNames = claimedEmployeeIds.map((employeeId) => employeeMap[employeeId]?.name ?? "Unknown worker");
       const claimedEmployeeId = claimedEmployeeIds[0] ?? null;
       const claimedEmployee = claimedEmployeeId ? employeeMap[claimedEmployeeId] : null;
@@ -1614,12 +1548,9 @@ export function OvertimePanel({
     assignmentIndex,
     competencyMap,
     employeeMap,
-    assignmentMetaIndex,
+    scheduleMap,
+    subScheduleMap,
     snapshot,
-    snapshot.competencies,
-    snapshot.month,
-    snapshot.overtimeClaims,
-    snapshot.schedules,
     timeCodeMap,
   ]);
   const displayPostings = useMemo(
@@ -1674,7 +1605,7 @@ export function OvertimePanel({
   );
   const calendarPostings = useMemo<OvertimeCalendarPosting[]>(
     () =>
-      Object.values(
+      !isCalendarModalOpen ? [] : Object.values(
         filteredPostings.reduce<Record<string, OvertimeCalendarPosting>>((entries, posting) => {
           const targetId = posting.targetMode === "main" ? posting.scheduleId : posting.subScheduleId;
           const originalAssignmentId = posting.coverageCompetencyId ?? posting.timeCodeId ?? posting.assignmentKey;
@@ -1703,7 +1634,7 @@ export function OvertimePanel({
           left.shiftKind.localeCompare(right.shiftKind) ||
           left.competencyCode.localeCompare(right.competencyCode),
       ),
-    [competencyMap, filteredPostings],
+    [competencyMap, filteredPostings, isCalendarModalOpen],
   );
   const groupedPostings = useMemo(
     () =>
@@ -1760,7 +1691,7 @@ export function OvertimePanel({
         ? allEmployees
             .filter(
               (employee) =>
-                getClaimStatus(employee, selectedEligibilityReportPosting, snapshot, todayKey).canClaim,
+                getClaimStatus(employee, selectedEligibilityReportPosting, snapshot, todayKey, conflicts).canClaim,
             )
             .map((employee) => ({
               id: employee.id,
@@ -1768,7 +1699,7 @@ export function OvertimePanel({
               scheduleName: getScheduleById(snapshot, employee.scheduleId)?.name ?? "Unknown",
             }))
         : [],
-    [allEmployees, assignmentIndex, selectedEligibilityReportPosting, snapshot],
+    [allEmployees, conflicts, selectedEligibilityReportPosting, snapshot, todayKey],
   );
 
   useEffect(() => {
@@ -1789,7 +1720,14 @@ export function OvertimePanel({
     }
   }, [deletePostingId, selectedDeletePosting]);
 
+  function reloadMyClaims() {
+    setClaimsRevision(current => current + 1);
+  }
+
   function refreshOvertimeBoard() {
+    reloadMyClaims();
+    // Action results contain status, not the resulting staffing or swap rows.
+    // Reconcile those against the server and also cover ambiguous timeouts.
     startRouteRefreshTransition(() => {
       router.refresh();
     });
@@ -1985,9 +1923,6 @@ export function OvertimePanel({
         setStatusMessage(result.message);
 
         if (result.ok) {
-          setOptimisticallyReleasedClaimIds((current) =>
-            current.includes(claim.id) ? current : [...current, claim.id],
-          );
           refreshOvertimeBoard();
         }
       } catch (error) {
@@ -2197,8 +2132,11 @@ export function OvertimePanel({
           <CalendarIcon />
           Calendar
         </Button>
-        {viewer.employeeId ? (
-          <Button variant="secondary" onClick={() => setIsMyClaimsModalOpen(true)}>
+        {claimingEmployeeId ? (
+          <Button variant="secondary" onClick={() => {
+            setStatusMessage("");
+            setIsMyClaimsModalOpen(true);
+          }}>
             <PersonIcon />
             My claims
           </Button>
@@ -2234,11 +2172,11 @@ export function OvertimePanel({
                   return true;
                 }
 
-                return getClaimStatus(claimingEmployee, posting, snapshot, todayKey).canClaim;
+                return getClaimStatus(claimingEmployee, posting, snapshot, todayKey, conflicts).canClaim;
               }) ?? null;
             const selectedPosting = selectedPostingCandidate ?? preferredClaimablePosting ?? visiblePostings[0];
             const claimStatus = selectedPosting
-              ? getClaimStatus(claimingEmployee, selectedPosting, snapshot, todayKey)
+              ? getClaimStatus(claimingEmployee, selectedPosting, snapshot, todayKey, conflicts)
               : { canClaim: false, blocking: false, reason: "No overtime posting selected." };
             const selectedPostingClaimedByViewer = selectedPosting
               ? selectedPosting.claimedEmployeeIds.includes(claimingEmployeeId)
@@ -2557,9 +2495,13 @@ export function OvertimePanel({
         </Modal>
       ) : null}
 
-      {isMyClaimsModalOpen ? (
+      {isMyClaimsModalOpen && claimingEmployeeId ? (
         <MyOvertimeClaimsModal
-          claims={futureClaimRows}
+          key={`${claimingEmployeeId}:${claimsRevision}`}
+          employeeId={claimingEmployeeId}
+          formatClaim={formatClaim}
+          onRetry={reloadMyClaims}
+          releaseMessage={statusMessage}
           employeeName={claimingEmployee?.name ?? viewer.displayName}
           onClose={() => setIsMyClaimsModalOpen(false)}
           onRelease={handleReleaseClaimRow}
@@ -2570,7 +2512,7 @@ export function OvertimePanel({
       {isCalendarModalOpen ? (
         <OvertimeCalendarModal
           monthLabel={formatMonthLabel(snapshot.month)}
-          monthDays={monthDays}
+          monthDays={getMonthDays(snapshot.month)}
           postings={calendarPostings}
           onClose={() => setIsCalendarModalOpen(false)}
         />

@@ -46,7 +46,7 @@ if (process.env.SCHWIFTY_PERF === "1") {
 
 // Never emit request paths, filters, response data, errors, or user identifiers.
 const tables = new Set([
-  "get_workspace_session_v1", "get_mutual_year_v1",
+  "get_workspace_session_v1", "get_mutual_year_v1", "get_overtime_months_v1",
   "profiles", "employees", "schedules", "companies", "sites", "business_areas",
   "schedule_assignments", "sub_schedule_assignments", "schedule_employee_order",
   "competencies", "time_codes", "employee_competencies", "schedule_competencies",

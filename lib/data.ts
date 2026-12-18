@@ -32,7 +32,7 @@ import {
   filterAssignmentsShadowedBySubSchedules,
 } from "@/lib/sub-schedules";
 import { getSupabaseAdminClient } from "@/lib/supabase";
-import { startStage } from "@/lib/server-performance";
+import { measureLoader, startStage } from "@/lib/server-performance";
 import type {
   AppRole,
   AppSession,
@@ -297,6 +297,26 @@ type CompletedSetRow = {
   site_id: string;
   business_area_id: string;
 };
+
+// The roster is already scoped. Partition by employee (never home team, which
+// would miss borrowed shifts). Limit concurrency and still page dense groups.
+async function readOvertimeAssignments(ids: string[], query: (ids: string[]) => PaginatedQuery<AssignmentRow>) {
+  // Roughly 18 worked days including set boundaries per worker per month.
+  const batchSize = Math.floor(SUPABASE_PAGE_SIZE / 18);
+  const concurrency = 3;
+  const rows: AssignmentRow[] = [];
+  for (let offset = 0; offset < ids.length; offset += concurrency * batchSize) {
+    const reads = [];
+    for (let i = offset; i < ids.length && i < offset + concurrency * batchSize; i += batchSize) {
+      reads.push(fetchAllRows(query(ids.slice(i, i + batchSize))));
+    }
+    for (const result of await Promise.all(reads)) {
+      if (result.error) throw new Error("Could not load overtime assignments.");
+      rows.push(...result.data);
+    }
+  }
+  return { data: rows, error: null };
+}
 
 type ProfileRow = {
   id: string;
@@ -796,19 +816,28 @@ function mapSchedules(
   }));
 }
 
-function mapAssignments(rows: AssignmentRow[]) {
-  return rows.map<StoredAssignment>((row) => ({
-    employeeId: row.employee_id,
-    scheduleId: row.schedule_id ?? "",
-    date: row.assignment_date,
-    competencyId: row.competency_id,
-    timeCodeId: row.time_code_id,
-    notes: row.notes,
-    shiftKind: row.shift_kind,
-    companyId: row.company_id,
-    siteId: row.site_id,
-    businessAreaId: row.business_area_id,
-  }));
+function mapAssignments(rows: AssignmentRow[], forOvertime = false) {
+  return rows.map<StoredAssignment>((row) => {
+    const cell: StoredAssignment = {
+      employeeId: row.employee_id,
+      scheduleId: row.schedule_id ?? "",
+      date: row.assignment_date,
+      competencyId: row.competency_id,
+      timeCodeId: row.time_code_id,
+      shiftKind: row.shift_kind,
+    };
+    // The board needs swap/coverage metadata and mutual protection, not
+    // personal notes or organization keys for every cell.
+    if (forOvertime) {
+      if (row.notes?.startsWith("OT|") || row.notes?.startsWith("MUT|")) cell.notes = row.notes;
+    } else {
+      cell.notes = row.notes;
+      cell.companyId = row.company_id;
+      cell.siteId = row.site_id;
+      cell.businessAreaId = row.business_area_id;
+    }
+    return cell;
+  });
 }
 
 function mapOvertimeClaims(rows: OvertimeClaimRow[]) {
@@ -1269,6 +1298,7 @@ type ScheduleReferenceSnapshotOptions = {
   includeAssignments?: boolean;
   includeSubScheduleAssignments?: boolean;
   includeOvertimeClaims?: boolean;
+  includeOvertimeClaimScope?: boolean;
   includeManualOvertimePostings?: boolean;
   includeCompletedSets?: boolean;
   includeProjectedAssignments?: boolean;
@@ -1321,7 +1351,7 @@ export async function getScheduleReferenceSnapshot(
 }
 
 async function runScheduleReferenceSnapshot(
-  month: string,
+  monthInput: string | Promise<string>,
   session: AppSession | null,
   options: ScheduleReferenceSnapshotOptions,
 ): Promise<SchedulerSnapshot & { scheduleEmployeeOrderBySchedule?: Record<string, string[]> }> {
@@ -1329,7 +1359,7 @@ async function runScheduleReferenceSnapshot(
 
   if (!supabase) {
     console.error("Schedule reference snapshot unavailable: SUPABASE_SERVICE_ROLE_KEY is missing or invalid.");
-    return emptySnapshot(month);
+    return emptySnapshot(await monthInput);
   }
 
   const {
@@ -1349,8 +1379,13 @@ async function runScheduleReferenceSnapshot(
     scheduleSelection,
   } = options;
 
-  const completedMonths =
-    completedSetWindow === "extended" ? getExtendedMonthBounds(month).windowMonths : [month];
+  const readManualPostings = (month: string) =>
+    applySessionScope(
+      supabase
+        .from("manual_overtime_postings")
+        .select("id, schedule_id, sub_schedule_id, competency_id, time_code_id, slot_count, month_key, shift_kind, posting_dates, created_at, company_id, site_id, business_area_id"),
+      session,
+    ).eq("month_key", month);
 
   // Batch 1 — the scoped schedule/employee reference plus every reference query
   // that does not depend on the resolved employee list or data window. Running
@@ -1362,7 +1397,8 @@ async function runScheduleReferenceSnapshot(
     timeCodesResult,
     subSchedulesResult,
     subScheduleCompetenciesResult,
-    manualOvertimePostingsResult,
+    earlyManualPostings,
+    month,
   ] = await Promise.all([
     getScopedSchedulesWithEmployees(session, {
       includeEmployeeCompetencies,
@@ -1397,17 +1433,13 @@ async function runScheduleReferenceSnapshot(
           session,
         )
       : Promise.resolve({ data: [], error: null }),
-    includeManualOvertimePostings
-      ? applySessionScope(
-          supabase
-            .from("manual_overtime_postings")
-            .select("id, schedule_id, sub_schedule_id, competency_id, time_code_id, slot_count, month_key, shift_kind, posting_dates, created_at, company_id, site_id, business_area_id"),
-          session,
-        ).eq("month_key", month)
-      : Promise.resolve({ data: [], error: null }),
+    includeManualOvertimePostings && typeof monthInput === "string" ? readManualPostings(monthInput) : null,
+    monthInput,
   ]);
 
   endReferences?.();
+  const completedMonths =
+    completedSetWindow === "extended" ? getExtendedMonthBounds(month).windowMonths : [month];
   if (!scheduleReference) {
     if (options.mobileWeek) throw new Error("Mobile roster unavailable");
     return emptySnapshot(month);
@@ -1427,7 +1459,7 @@ async function runScheduleReferenceSnapshot(
   const scheduleForDataWindow = resolvedScheduleDataScheduleId
     ? scheduleReference.schedules.find((schedule) => schedule.id === resolvedScheduleDataScheduleId) ?? null
     : null;
-  const { monthStart, monthEnd } =
+  const { monthStart: windowStart, monthEnd } =
     mobile
       ? { monthStart: mobile.start, monthEnd: offsetDate(mobile.start, 20) }
       : assignmentWindow === "extended"
@@ -1437,6 +1469,10 @@ async function runScheduleReferenceSnapshot(
           : assignmentWindow === "all-schedule-sets"
             ? getSetAwareDateBounds(month, scheduleReference.schedules)
             : getMonthBounds(month);
+  const forOvertime = assignmentWindow === "all-schedule-sets";
+  // A posting on the first can require a prior-night warning even when no
+  // regular worked set spans the month boundary.
+  const monthStart = forOvertime && windowStart === `${month}-01` ? offsetDate(windowStart, -1) : windowStart;
   const visibleEmployeeIds = scheduleReference.employeeRows.map((employee) => employee.id);
   const selectedScheduleEmployeeIds = scheduleForDataWindow?.employees.map((employee) => employee.id) ?? [];
   // Use the scoped employees and schedules, not legacy scope columns on
@@ -1455,10 +1491,16 @@ async function runScheduleReferenceSnapshot(
     overtimeClaimsResult,
     completedSetsResult,
     scheduleEmployeeOrderBySchedule,
+    manualOvertimePostingsResult,
   ] = await Promise.all([
     includeAssignments
       ? visibleEmployeeIds.length > 0
         ? (() => {
+            const ordered = (query: ReturnType<typeof assignmentQuery>) =>
+              query.order("assignment_date").order("employee_id").order("schedule_id", { nullsFirst: false });
+            if (forOvertime) {
+              return readOvertimeAssignments(visibleEmployeeIds, ids => ordered(assignmentQuery().in("employee_id", ids)));
+            }
             let query = assignmentQuery().in("employee_id", visibleEmployeeIds);
 
             if (resolvedScheduleDataScheduleId) {
@@ -1467,12 +1509,7 @@ async function runScheduleReferenceSnapshot(
               query = query.in("schedule_id", scheduleReference.schedules.map(team => team.id));
             }
 
-            return fetchAllRows<AssignmentRow>(
-              query
-                .order("assignment_date")
-                .order("employee_id")
-                .order("schedule_id", { nullsFirst: false }),
-            );
+            return fetchAllRows<AssignmentRow>(ordered(query));
           })()
         : Promise.resolve({ data: [], error: null })
       : Promise.resolve({ data: [], error: null }),
@@ -1519,7 +1556,9 @@ async function runScheduleReferenceSnapshot(
           let query = applySessionScope(
             supabase
               .from("overtime_claims")
-              .select("id, schedule_id, sub_schedule_id, employee_id, competency_id, time_code_id, assignment_date, manual_posting_id"),
+              .select(options.includeOvertimeClaimScope
+                ? "id, schedule_id, sub_schedule_id, employee_id, competency_id, time_code_id, assignment_date, manual_posting_id, company_id, site_id, business_area_id"
+                : "id, schedule_id, sub_schedule_id, employee_id, competency_id, time_code_id, assignment_date, manual_posting_id"),
             session,
           )
             .gte("assignment_date", monthStart)
@@ -1555,6 +1594,8 @@ async function runScheduleReferenceSnapshot(
     scheduleSelection && resolvedScheduleDataScheduleId
       ? getScheduleEmployeeOrder(session, resolvedScheduleDataScheduleId)
       : Promise.resolve({}),
+    // Workers may have had to wait for the picker. Read only the chosen month.
+    earlyManualPostings ?? (includeManualOvertimePostings ? readManualPostings(month) : { data: [], error: null }),
   ]);
 
   endAssignments?.();
@@ -1598,7 +1639,7 @@ async function runScheduleReferenceSnapshot(
           mappedSubScheduleAssignments,
         ).map((entry) => entry.row)
       : assignmentRows;
-  const mappedAssignments = includeAssignments ? mapAssignments(filteredAssignmentRows) : [];
+  const mappedAssignments = includeAssignments ? mapAssignments(filteredAssignmentRows, forOvertime) : [];
   const endProjections = startStage("projections");
   const subScheduleProjections =
     includeProjectedAssignments && includeSubSchedules && includeSubScheduleAssignments
@@ -1850,73 +1891,71 @@ export const getSchedulePageSnapshot = cache(async function getSchedulePageSnaps
   return view;
 });
 
-export const getOvertimeBoardSnapshot = cache(async function getOvertimeBoardSnapshot(
-  month: string,
-  session?: AppSession | null,
-) {
-  return getScheduleReferenceSnapshot(month, session, {
-    includeEmployeeCompetencies: true,
-    includeCompetencies: true,
-    includeTimeCodes: true,
-    includeSubSchedules: true,
-    includeAssignments: true,
-    includeSubScheduleAssignments: true,
-    includeOvertimeClaims: true,
-    includeManualOvertimePostings: true,
-    includeCompletedSets: true,
-    /**
-     * The board renders one month: `buildCompletedSetCoverage` discards any
-     * segment whose first date falls outside it. What it still needs is the
-     * tail of a set that starts inside the month and runs past its end, so the
-     * window is the month plus the straddling sets of every crew — not the two
-     * neighbouring months entire, which was 3,589 assignment rows to display
-     * one month's postings.
-     *
-     * The completed-set window stays extended: those are month-keyed rows, and
-     * a set is matched by the range key of its own first and last day, which
-     * can sit in an adjacent month.
-     */
-    assignmentWindow: "all-schedule-sets",
-    completedSetWindow: "extended",
-  });
-});
+const overtimeBoardOptions = {
+  includeAssignments: true,
+  includeSubScheduleAssignments: true,
+  includeOvertimeClaims: true,
+  includeManualOvertimePostings: true,
+  includeCompletedSets: true,
+  // Include the tails of straddling sets, not two entire adjacent months.
+  assignmentWindow: "all-schedule-sets",
+  completedSetWindow: "extended",
+} satisfies ScheduleReferenceSnapshotOptions;
 
-export async function getFutureOvertimeClaimsForEmployee(
-  employeeId: string | null | undefined,
-  today: string,
-  session?: AppSession | null,
-) {
-  if (session?.role === "worker" && !employeeId) {
-    return [];
+export async function getOvertimePageData(currentMonth: string, requestedMonth: string | undefined, session: AppSession) {
+  if (!session.companyId) throw new Error("Overtime scope unavailable.");
+  const postingMonths = session.role === "worker"
+    ? []
+    : Array.from({ length: 13 }, (_, index) => shiftMonthKey(currentMonth, index));
+  const discovery = measureLoader("overtime.picker", session.role, () =>
+    getOvertimeMonths(currentMonth, postingMonths, session),
+  );
+  const preferred = requestedMonth || currentMonth;
+  // Start the roster immediately. Only a manager's posting window is guaranteed
+  // to exist before discovery; never start a speculative second board.
+  const selected = postingMonths.includes(preferred)
+    ? preferred
+    : discovery.then(months => {
+        if (months.includes(preferred)) return preferred;
+        return months.includes(currentMonth) ? currentMonth : months[0];
+      });
+  const [availableMonths, snapshot] = await Promise.all([
+    discovery,
+    measureLoader("overtime.board", session.role, () =>
+      runScheduleReferenceSnapshot(selected, session, overtimeBoardOptions),
+    ),
+  ]);
+  return { availableMonths, snapshot: { ...snapshot, unassignedEmployees: [] } };
+}
+
+export async function getFutureOvertimeClaimsForEmployee(employeeId: string, today: string, session: AppSession) {
+  if (!session.companyId || !employeeId || (session.role === "worker" && session.employeeId !== employeeId)) {
+    throw new Error("Invalid overtime viewer.");
   }
 
   const supabase = getDataClient();
+  if (!supabase) throw new Error("Overtime claims unavailable.");
 
-  if (!supabase) {
-    console.error("Future overtime claims unavailable: SUPABASE_SERVICE_ROLE_KEY is missing or invalid.");
-    return [];
+  if (session.role !== "worker") {
+    // Claim As is limited to active members of the viewer's scoped roster.
+    const employee = await applySessionScope(supabase.from("employees").select("id"), session)
+      .eq("id", employeeId).eq("is_active", true).not("schedule_id", "is", null).maybeSingle();
+    if (employee.error || !employee.data) throw new Error("Employee unavailable.");
   }
 
-  let query = applySessionScope(
+  const query = applySessionScope(
     supabase
       .from("overtime_claims")
       .select("id, schedule_id, sub_schedule_id, employee_id, competency_id, time_code_id, assignment_date, manual_posting_id"),
     session,
   )
-      .gt("assignment_date", today)
-      .order("assignment_date")
-      .order("id");
-
-  if (session?.role === "worker") {
-    query = query.eq("employee_id", employeeId ?? "");
-  }
+    .eq("employee_id", employeeId)
+    .gt("assignment_date", today)
+    .order("assignment_date")
+    .order("id");
 
   const result = await fetchAllRows<OvertimeClaimRow>(query);
-
-  if (result.error) {
-    return [];
-  }
-
+  if (result.error) throw new Error("Could not load overtime claims.");
   return mapOvertimeClaims(result.data ?? []);
 }
 
@@ -2478,89 +2517,47 @@ export async function getTimeCodesSnapshot(month: string, session?: AppSession |
   };
 }
 
-export async function getOvertimeMonths(currentMonth: string, session?: AppSession | null) {
+async function getOvertimeMonths(currentMonth: string, postingMonths: string[], session: AppSession) {
   const supabase = getDataClient();
-  const postingMonths =
-    session && session.role !== "worker"
-      ? Array.from({ length: 13 }, (_, index) => shiftMonthKey(currentMonth, index))
-      : [];
+  const fallback = postingMonths.length ? postingMonths : [currentMonth];
+  if (!supabase || !session.companyId) return fallback;
 
-  if (!supabase) {
-    console.error("Overtime month discovery unavailable: SUPABASE_SERVICE_ROLE_KEY is missing or invalid.");
-    return postingMonths.length > 0 ? postingMonths : [currentMonth];
+  let discovered: string[];
+  if (process.env.SCHWIFTY_OVERTIME_MONTHS_RPC === "1") {
+    const { data, error } = await supabase.rpc("get_overtime_months_v1", {
+      p_email: session.email,
+      p_active_site_id: session.activeSiteId ?? null,
+      p_active_business_area_id: session.activeBusinessAreaId ?? null,
+      p_current_month: currentMonth,
+    });
+    if (error || !Array.isArray(data)) throw new Error("Could not load overtime months.");
+    discovered = data;
+  } else {
+    // Compatibility path before the RPC migration. Page deterministically so
+    // a busy month cannot exhaust the row cap and hide subsequent months.
+    const readMonths = (table: "completed_sets" | "manual_overtime_postings") =>
+      fetchAllRows<{ month_key: string }>(
+        applySessionScope(supabase.from(table).select("month_key"), session)
+          .gte("month_key", currentMonth).order("month_key").order("id"),
+      );
+    const [sets, claims, manual] = await Promise.all([
+      readMonths("completed_sets"),
+      fetchAllRows<{ assignment_date: string }>(
+        applySessionScope(supabase.from("overtime_claims").select("assignment_date"), session)
+          .gte("assignment_date", `${currentMonth}-01`).order("assignment_date").order("id"),
+      ),
+      readMonths("manual_overtime_postings"),
+    ]);
+    if (sets.error || claims.error || manual.error) return fallback;
+    discovered = [
+      ...sets.data.map(row => row.month_key),
+      ...claims.data.map(row => getMonthKeyFromDate(row.assignment_date)),
+      ...manual.data.map(row => row.month_key),
+    ];
   }
 
-  /**
-   * The old implementation rebuilt full scheduler snapshots for every
-   * candidate month just to populate the month dropdown. That made Overtime
-   * page loads scale with "number of months ever completed", which is much more
-   * work than a filter control should require.
-   *
-   * For the picker we only need to know which months have meaningful overtime
-   * history or completed sets that could produce postings. The board itself
-   * will still calculate the exact postings for the selected month after the
-   * page loads.
-   */
-  /**
-   * Bounded to the months the picker can actually offer.
-   *
-   * These reads are capped at 1,000 rows by PostgREST, and everything below
-   * `currentMonth` is discarded further down anyway — so an unbounded read
-   * spent the whole allowance on history and, once a table outgrew the cap,
-   * truncation took the newest rows: precisely the months the picker exists to
-   * offer. It failed by quietly showing fewer months, not by erroring.
-   *
-   * The bound makes the cap unreachable in practice, and leaves ascending order
-   * as the right one: if it were ever hit, the months lost would be the most
-   * distant, not next month's.
-   */
-  const monthStart = `${currentMonth}-01`;
-  const [completedSetsResult, overtimeClaimsResult, manualPostingsResult] = await Promise.all([
-    applySessionScope(
-      supabase
-        .from("completed_sets")
-        .select("month_key")
-        .gte("month_key", currentMonth),
-      session,
-    ).order("month_key"),
-    applySessionScope(
-      supabase
-        .from("overtime_claims")
-        .select("assignment_date")
-        .gte("assignment_date", monthStart),
-      session,
-    ).order("assignment_date"),
-    applySessionScope(
-      supabase
-        .from("manual_overtime_postings")
-        .select("month_key")
-        .gte("month_key", currentMonth),
-      session,
-    ).order("month_key"),
-  ]);
-
-  if (completedSetsResult.error || overtimeClaimsResult.error || manualPostingsResult.error) {
-    return postingMonths.length > 0 ? postingMonths : [currentMonth];
-  }
-
-  const candidateMonths = Array.from(
-    new Set(
-      [
-        ...postingMonths,
-        ...(((completedSetsResult.data as Array<{ month_key: string }> | null) ?? []).map((row) => row.month_key)),
-        ...(((overtimeClaimsResult.data as Array<{ assignment_date: string }> | null) ?? []).map((row) =>
-          getMonthKeyFromDate(row.assignment_date),
-        )),
-        ...(((manualPostingsResult.data as Array<{ month_key: string }> | null) ?? []).map((row) => row.month_key)),
-      ].filter(Boolean),
-    ),
-  )
-    // Only surface the current month and future months in the picker —
-    // past overtime history should not be selectable.
-    .filter((month) => month >= currentMonth)
-    .sort();
-
-  return candidateMonths.length > 0 ? candidateMonths : postingMonths.length > 0 ? postingMonths : [currentMonth];
+  const months = [...new Set([...postingMonths, ...discovered.filter(month => month >= currentMonth)])].sort();
+  return months.length ? months : fallback;
 }
 
 export async function getUserSchedulePins(email: string) {

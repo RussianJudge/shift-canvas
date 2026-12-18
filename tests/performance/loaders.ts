@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import * as data from "../../lib/data";
-import { isCompletedSetCoveringDates } from "../../lib/scheduling";
+import { isCompletedSetCoveringDates, needsNightBeforeFirstDayShiftConfirmation } from "../../lib/scheduling";
 import { measureLoader } from "../../lib/server-performance";
 import { fixtureRead, fixtureSession, makeFixtures, month, today } from "../performance-fixture";
 
@@ -14,6 +14,8 @@ let failure: unknown;
 const personalRows: string[] = [];
 let maxMutualUrl = 0;
 let failedPage: string | undefined;
+let futureReads = 0;
+let failClaims = false;
 
 // Release concurrent requests together. A dependent await creates a new batch
 // without relying on CPU speed, timers, or an actual database.
@@ -22,6 +24,18 @@ globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     assert.equal(url.origin, "https://fixture.invalid");
     const { table, page, range } = fixtureRead(tables, url);
+    if (table === "get_overtime_months_v1") {
+      assert.equal(init?.method, "POST");
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        p_email: worker.email, p_active_site_id: "site", p_active_business_area_id: "area", p_current_month: month,
+      });
+    }
+    if (table === "overtime_claims" && url.searchParams.get("assignment_date")?.startsWith("gt.")) {
+      futureReads++;
+      assert.equal(url.searchParams.get("assignment_date"), "gt." + today);
+      assert.ok(url.searchParams.get("employee_id")?.startsWith("eq.emp"));
+      if (failClaims) return Response.json({ message: "fixture error" }, { status: 400 });
+    }
     if (table === "get_mutual_year_v1") {
       assert.equal(init?.method, "POST");
       assert.deepEqual(JSON.parse(String(init?.body)), {
@@ -51,7 +65,7 @@ globalThis.fetch = async (input, init) => {
         table, deliver: () => resolve(Response.json(table === "get_mutual_year_v1" ? {
           postingRows: tables.mutual_shift_postings, postingDates: tables.mutual_shift_posting_dates,
           applications: tables.mutual_shift_applications, applicationDates: tables.mutual_shift_application_dates,
-        } : page, { headers: { "content-range": range } })),
+        } : table === "get_overtime_months_v1" ? [month] : page, { headers: { "content-range": range } })),
       });
     });
   } catch (error) {
@@ -115,14 +129,14 @@ async function main() {
   tables = makeFixtures();
   await verifyMutuals();
   tables = makeFixtures();
-  const overtime = await budget("overtime", 19, 5, async () => {
-    await Promise.all([
-      data.getOvertimeMonths(month, worker),
-      data.getFutureOvertimeClaimsForEmployee(worker.employeeId, today, worker),
-    ]);
-    return data.getOvertimeBoardSnapshot(month, worker);
-  });
-  assert.equal(overtime.assignments.filter(row => row.date.startsWith(month)).length, 2400);
+  const log = console.info;
+  console.info = () => {};
+  try {
+    await verifyOvertime();
+  } finally {
+    console.info = log;
+  }
+  tables = makeFixtures();
   tables.sub_schedule_competencies = [{ ...tables.schedule_competencies[0], sub_schedule_id: "sub1" }];
   const [people, accounts] = await budget("personnel", 9, 1, () =>
     Promise.all([data.getPersonnelSnapshot(month, leader), data.getEmployeeAccounts(leader)]),
@@ -209,6 +223,84 @@ async function verifyProfiles() {
   assert.equal((await data.getProfileSnapshot(worker)).schedule, null);
   tables.employees[0].is_active = false;
   assert.deepEqual(await data.getProfileSnapshot(worker), empty);
+}
+
+async function verifyOvertime() {
+  const board = await budget("overtime", 18, 2, () => data.getOvertimePageData(month, "invalid", worker));
+  const cells = board.snapshot.assignments.filter(row => row.date.startsWith(month));
+  assert.equal(cells.length, 2400);
+  assert.equal(new Set(cells.map(row => row.employeeId + ":" + row.date)).size, 2400);
+  assert.equal(board.snapshot.assignments.length, 2880);
+  assert.deepEqual(board.availableMonths, [month]);
+  assert.deepEqual(batches.map(b => b.length), [11, 7]);
+  process.env.SCHWIFTY_OVERTIME_MONTHS_RPC = "1";
+  const rpc = await budget("overtime RPC", 16, 2, () => data.getOvertimePageData(month, month, worker));
+  process.env.SCHWIFTY_OVERTIME_MONTHS_RPC = "0";
+  assert.deepEqual(rpc, board);
+  assert.deepEqual(batches.map(b => b.length), [9, 7]);
+  const manager = await budget("overtime posting window", 18, 2, () =>
+    data.getOvertimePageData(month, "2027-12", leader),
+  );
+  assert.equal(manager.snapshot.month, "2027-12");
+  assert.equal(manager.availableMonths.length, 13);
+  assert.equal(batches[0].filter(table => table === "manual_overtime_postings").length, 2);
+
+  // A dense partition still pages. A loan into a different crew must not get
+  // dropped, and the board should never send the manager's free-text notes.
+  const base = tables.schedule_assignments.at(-1)!;
+  tables.schedule_assignments.push(...Array.from({ length: 20 }, (_, i) => ({
+    ...base, employee_id: "emp" + i, schedule_id: "team2", assignment_date: "2026-12-18",
+    notes: i === 0 ? "MUT|posting:one" : i === 1 ? "OT|claimant:emp1" : "private note",
+  })));
+  const dense = await budget("overtime overflow", 19, 3, () => data.getOvertimePageData(month, month, worker));
+  const extra = dense.snapshot.assignments.filter(row => row.date === "2026-12-18");
+  assert.equal(extra.length, 20);
+  assert.equal(extra[0].notes, "MUT|posting:one");
+  assert.equal(extra[1].notes, "OT|claimant:emp1");
+  assert.equal(extra[2].notes, undefined);
+  tables.schedules = [tables.schedules[0]];
+  tables.schedule_assignments = [{
+    ...base, schedule_id: "team0", employee_id: "emp0", assignment_date: "2026-11-30", shift_kind: "NIGHT",
+  }];
+  const prior = (await data.getOvertimePageData(month, month, worker)).snapshot;
+  const team = prior.schedules[0];
+  assert.ok(needsNightBeforeFirstDayShiftConfirmation(team.employees[0], team, prior, ["2026-12-01"], "DAY"));
+  assert.ok(!needsNightBeforeFirstDayShiftConfirmation(team.employees[0], team, prior, ["2026-12-01"], "NIGHT"));
+  tables = makeFixtures();
+  tables.completed_sets = [];
+  const empty = await data.getOvertimePageData(month, undefined, worker);
+  assert.deepEqual(empty.availableMonths, [month]);
+  const claim = { ...tables.schedule_assignments.at(-1)!, id: "a", employee_id: "emp0", assignment_date: "2027-02-01" };
+  tables.overtime_claims = [
+    ...Array.from({ length: 1001 }, (_, i) => ({ ...claim, id: "row" + i })),
+    { ...claim, id: "later", assignment_date: "2027-03-01" },
+    { ...claim, id: "other", assignment_date: "2027-04-01", business_area_id: "different" },
+  ];
+  const fallback = await data.getOvertimePageData(month, month, worker);
+  assert.deepEqual(fallback.availableMonths, ["2027-02", "2027-03"]);
+  assert.equal(fallback.snapshot.month, "2027-02");
+  assert.equal((await data.getOvertimePageData(month, "2027-03", worker)).snapshot.month, "2027-03");
+  assert.equal(futureReads, 0);
+
+  tables.overtime_claims = [
+    claim, { ...claim, id: "today", assignment_date: today },
+    { ...claim, id: "out", business_area_id: "different" },
+    { ...claim, id: "staff", employee_id: "emp1" },
+  ];
+  const future = (viewer = worker, id = "emp0") => data.getFutureOvertimeClaimsForEmployee(id, today, viewer);
+  assert.deepEqual((await budget("My claims", 1, 1, () => future())).map(row => row.id), ["a"]);
+  for (const viewer of [leader, admin]) {
+    assert.deepEqual((await future(viewer, "emp1")).map(row => row.id), ["staff"]);
+    await assert.rejects(future(viewer, "unassigned"));
+    await assert.rejects(future(viewer, "other-area"));
+  }
+  await assert.rejects(future(worker, "emp1"));
+  await assert.rejects(future({ ...worker, employeeId: null }));
+  assert.equal(futureReads, 3);
+  failClaims = true;
+  await assert.rejects(future(), /Could not load overtime claims/);
+  failClaims = false;
+  assert.deepEqual((await future()).map(row => row.id), ["a"]);
 }
 
 async function verifyMutuals() {

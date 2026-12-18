@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
+import { measureLoader } from "@/lib/server-performance";
 
 import type {
   AppRole,
@@ -40,6 +41,7 @@ import type {
 } from "@/lib/types";
 import {
   getEmployeeContactsByIds,
+  getFutureOvertimeClaimsForEmployee,
   getLeaderEmployeeIdsForSchedules,
   getNotificationEmailSettings,
   getScheduleReferenceSnapshot,
@@ -72,7 +74,13 @@ import {
   type OvertimeAssignmentRow,
 } from "@/lib/overtime";
 import { canAccessScope, type ActionScope } from "@/lib/action-scope";
-import { canBeNotifiedAboutPosting, isPostingInThePast } from "@/lib/overtime-eligibility";
+import {
+  buildOvertimeConflicts,
+  canBeNotifiedAboutPosting,
+  findOvertimeBlocker,
+  isPostingInThePast,
+} from "@/lib/overtime-eligibility";
+import { buildOvertimeAssignmentCounts } from "@/lib/overtime-indexes";
 import {
   buildOvertimePostingNotification,
   buildOvertimePostingNotificationId,
@@ -86,7 +94,6 @@ import {
 } from "@/lib/notifications";
 import {
   findBestMutualCoverageCompetency,
-  type StaffingAssignment,
   type StaffingCompetency,
   type StaffingOvertimeClaim,
   type StaffingSchedule,
@@ -240,36 +247,8 @@ function isMutualGeneratedAssignment(notes: string | null | undefined) {
   return notes?.startsWith("MUT|") ?? false;
 }
 
-function hasMutualAssignmentOnDate(
-  assignments: Array<{ employeeId: string; date: string; notes?: string | null }>,
-  employeeId: string,
-  date: string,
-) {
-  return assignments.some(
-    (assignment) =>
-      assignment.employeeId === employeeId &&
-      assignment.date === date &&
-      isMutualGeneratedAssignment(assignment.notes),
-  );
-}
-
 function isTemporaryLoanAssignment(notes: string | null | undefined) {
   return Boolean(parseTemporaryLoanAssignmentNote(notes).loanId);
-}
-
-function doesAssignmentFillManualPosting(
-  assignment: StaffingAssignment,
-  posting: {
-    scheduleId: string | null;
-    competencyId: string | null;
-    timeCodeId?: string | null;
-  },
-) {
-  return (
-    assignment.scheduleId === posting.scheduleId &&
-    ((posting.competencyId && assignment.competencyId === posting.competencyId) ||
-      (posting.timeCodeId && assignment.timeCodeId === posting.timeCodeId))
-  );
 }
 
 /**
@@ -297,6 +276,8 @@ const SHARED_SNAPSHOT_OPTIONS = {
   includeAssignments: true,
   includeSubScheduleAssignments: true,
   includeOvertimeClaims: true,
+  // Removal notices use the claim's scope, not the editing admin's home area.
+  includeOvertimeClaimScope: true,
   includeManualOvertimePostings: true,
   includeCompletedSets: true,
   assignmentWindow: "extended",
@@ -571,9 +552,10 @@ async function createOvertimePostingNotifications(
   },
 ) {
   const target = { competencyId: input.competencyId, dates: input.dates };
+  const conflicts = buildOvertimeConflicts(input.snapshot);
   const recipients = input.snapshot.schedules
     .flatMap((schedule) => schedule.employees)
-    .filter((employee) => canBeNotifiedAboutPosting(employee, target, input.snapshot));
+    .filter((employee) => canBeNotifiedAboutPosting(employee, target, input.snapshot, conflicts));
 
   if (recipients.length === 0) {
     return { ok: true as const, notified: 0 };
@@ -676,6 +658,7 @@ async function reconcileOvertimeShortfallNotices(
     }
 
     const employees = snapshot.schedules.flatMap((schedule) => schedule.employees);
+    const conflicts = buildOvertimeConflicts(snapshot);
     const notices = groupShortfallNotices(
       findOvertimeShortfalls(snapshot, today).flatMap((shortfall) =>
         employees
@@ -684,6 +667,7 @@ async function reconcileOvertimeShortfallNotices(
               employee,
               { competencyId: shortfall.competencyId, dates: shortfall.dates },
               snapshot,
+              conflicts,
             ),
           )
           .map((employee) => ({ employeeId: employee.id, shortfall })),
@@ -1643,6 +1627,7 @@ async function removeStaleOvertimeClaims(
   for (const month of uniqueMonths) {
     const snapshot = await getScheduleReferenceSnapshot(month, session, SHARED_SNAPSHOT_OPTIONS);
     loadedSnapshots.set(month, snapshot);
+    if (!snapshot.overtimeClaims.length && !snapshot.manualOvertimePostings.length) continue;
 
     const monthDays = getMonthDays(month);
     const completedDateKeys = snapshot.completedSets.reduce<Set<string>>((set, completedSet) => {
@@ -1659,6 +1644,12 @@ async function removeStaleOvertimeClaims(
     // it looked permanently needed: the covered post could be filled by someone
     // regular while the claimed post still read as empty.
     const coverageIndex = buildOvertimeCoverageIndex(snapshot.assignments);
+    const countRegular = buildOvertimeAssignmentCounts(
+      snapshot.assignments.filter(row => !isOvertimeGeneratedAssignment(row.notes)),
+    );
+    const countMutual = buildOvertimeAssignmentCounts(
+      snapshot.assignments.filter(row => isMutualGeneratedAssignment(row.notes)),
+    );
     const claimsByCoverageKey = snapshot.overtimeClaims.reduce<Record<string, typeof snapshot.overtimeClaims>>(
       (map, claim) => {
         const coveredCompetencyId = resolveClaimCoverageCompetencyId(claim, coverageIndex);
@@ -1696,17 +1687,7 @@ async function removeStaleOvertimeClaims(
             return [];
           }
 
-          const regularFilled = snapshot.assignments.reduce(
-            (count, assignment) =>
-              count +
-              Number(
-                assignment.scheduleId === schedule.id &&
-                  assignment.date === day.date &&
-                  assignment.competencyId === competency.id &&
-                  !isOvertimeGeneratedAssignment(assignment.notes),
-              ),
-            0,
-          );
+          const regularFilled = countRegular({ scheduleId: schedule.id, competencyId: competency.id }, day.date);
           const allowedClaims = Math.max(0, competency.requiredStaff - regularFilled);
 
           return claims.slice(allowedClaims);
@@ -1730,16 +1711,7 @@ async function removeStaleOvertimeClaims(
           return false;
         }
 
-        const mutualFilledSlots = snapshot.assignments.reduce(
-          (count, assignment) =>
-            count +
-            Number(
-              assignment.date === date &&
-                isMutualGeneratedAssignment(assignment.notes) &&
-                doesAssignmentFillManualPosting(assignment, posting),
-            ),
-          0,
-        );
+        const mutualFilledSlots = countMutual(posting, date);
 
         return mutualFilledSlots >= posting.slotCount;
       });
@@ -3329,6 +3301,7 @@ export async function deleteManualOvertimePosting(input: DeleteManualOvertimePos
 
   revalidatePath("/overtime");
   revalidatePath("/notifications");
+  if (claimRows.length) revalidatePath("/schedule");
   if ((posting as { sub_schedule_id?: string | null }).sub_schedule_id) {
     revalidatePath("/sub-schedules");
   }
@@ -3342,10 +3315,22 @@ export async function deleteManualOvertimePosting(input: DeleteManualOvertimePos
   };
 }
 
-/**
- * Claims an overtime posting for an employee and writes the mirrored schedule
- * rows needed for the target team to see that borrowed worker.
- */
+export async function loadMyOvertimeClaims(employeeId: string) {
+  const session = await requireActionRole(["admin", "leader", "worker"]);
+  if (!session || typeof employeeId !== "string" || !employeeId.trim()) {
+    return { ok: false as const };
+  }
+  try {
+    const claims = await measureLoader("overtime.future", session.role, () =>
+      getFutureOvertimeClaimsForEmployee(employeeId, getCurrentDateKey(BUSINESS_TIME_ZONE), session),
+    );
+    return { ok: true as const, claims };
+  } catch {
+    return { ok: false as const };
+  }
+}
+
+/** Claims a posting and writes the mirrored assignments on the target team. */
 export async function claimOvertimePosting(input: ClaimOvertimePostingInput) {
   const session = await requireActionRole(["admin", "leader", "worker"]);
 
@@ -3480,6 +3465,17 @@ export async function claimOvertimePosting(input: ClaimOvertimePostingInput) {
     };
   }
 
+  const checkAvailability = () => {
+    const blocker = findOvertimeBlocker(employee, { competencyId: targetCompetencyId, dates: normalizedDates }, snapshot);
+    if (!blocker) return null;
+    return {
+      ok: false,
+      message: blocker === "mutual-on-date"
+        ? `${employee.name} has a mutual scheduled on one or more posting dates.`
+        : `${employee.name} is not available for every shift in that posting.`,
+    };
+  };
+
   if (targetSubSchedule) {
     if (competency && !targetSubSchedule.competencyIds.includes(competency.id)) {
       return {
@@ -3545,34 +3541,8 @@ export async function claimOvertimePosting(input: ClaimOvertimePostingInput) {
       }
     }
 
-    for (const date of normalizedDates) {
-      if (hasMutualAssignmentOnDate(snapshot.assignments, employee.id, date)) {
-        return {
-          ok: false,
-          message: `${employee.name} has a mutual scheduled on one or more posting dates.`,
-        };
-      }
-
-      const hasMainAssignment = snapshot.assignments.some(
-        (assignment) =>
-          assignment.employeeId === employee.id &&
-          assignment.date === date &&
-          Boolean(assignment.competencyId || assignment.timeCodeId),
-      );
-      const hasSubScheduleAssignment = snapshot.subScheduleAssignments.some(
-        (assignment) =>
-          assignment.employeeId === employee.id &&
-          assignment.date === date &&
-          Boolean(assignment.competencyId || assignment.timeCodeId),
-      );
-
-      if (shiftForDate(employeeSchedule, date) !== "OFF" || hasMainAssignment || hasSubScheduleAssignment) {
-        return {
-          ok: false,
-          message: `${employee.name} is not available for every shift in that posting.`,
-        };
-      }
-    }
+    const conflict = checkAvailability();
+    if (conflict) return conflict;
 
     if (
       manualPosting?.shiftKind === "DAY" &&
@@ -3816,30 +3786,8 @@ export async function claimOvertimePosting(input: ClaimOvertimePostingInput) {
     };
   }
 
-  for (const date of normalizedDates) {
-    const shiftKind = shiftForDate(employeeSchedule, date);
-
-    if (hasMutualAssignmentOnDate(snapshot.assignments, employee.id, date)) {
-      return {
-        ok: false,
-        message: `${employee.name} has a mutual scheduled on one or more posting dates.`,
-      };
-    }
-
-    const hasExistingAssignment = snapshot.assignments.some(
-      (assignment) =>
-        assignment.employeeId === employee.id &&
-        assignment.date === date &&
-        Boolean(assignment.competencyId || assignment.timeCodeId),
-    );
-
-    if (shiftKind !== "OFF" || hasExistingAssignment) {
-      return {
-        ok: false,
-        message: `${employee.name} is not available for every shift in that posting.`,
-      };
-    }
-  }
+  const conflict = checkAvailability();
+  if (conflict) return conflict;
 
   const assignmentRows = normalizedDates.map((date) => ({
     employee_id: input.employeeId,
