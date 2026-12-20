@@ -25,3 +25,7 @@ test("workspace loader read budgets and scoped data", () => {
 test("overtime claim, release, cancellation, notifications and stale claim cleanup", () => {
   assert.match(runFixture("overtime-actions.cjs"), /overtime actions passed/);
 });
+
+test("mobile overtime: signed-in access, eligibility, confirmation, ownership, claim and release", () => {
+  assert.match(runFixture("mobile-overtime.cjs"), /mobile overtime passed/);
+});

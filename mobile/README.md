@@ -1,14 +1,15 @@
 # Schwifty mobile
 
 This Expo app signs in with the same email and password as the website.
-It displays read-only personal schedules and the current team roster. Pull down
+It displays personal schedules, the current team roster, and overtime. Pull down
 to refresh. The app also refreshes when it returns to the foreground.
 
 ## Enable live sign-in
 
 1. Apply [the mobile session migration](../supabase/migrations/202612160001_mobile_sessions.sql)
    to the Supabase project used by the website. Deploy the Next.js app including
-   `/api/mobile/session` and `/api/mobile/schedule` to `https://getschwifty.app`.
+   `/api/mobile/session`, `/api/mobile/schedule`, and `/api/mobile/overtime` to
+   `https://getschwifty.app`. Overtime uses the existing tables and mobile sessions.
 2. Sign in with a Schwifty account. The phone stores a revocable 14-day session in
    SecureStore. Passwords and schedule data are not saved to disk by the app.
 
@@ -41,8 +42,18 @@ Tap a day or an upcoming shift to see its details. The arrows move one week
 at a time. Team shows that day's roster. Accounts without a linked employee
 have no personal assignments.
 
+## Overtime
+
+Open Overtime to browse openings by month. Claim confirms the listed dates
+together. If the first day shift follows a night shift, only confirm if you
+are on a modified schedule and can work it. My claims shows your shifts for the
+selected month from today onward. Release confirms the dates on that card.
+All roles act as themselves in the app. If a connection drops while saving,
+check My claims before retrying. Use a test account and isolated database for
+write tests: changes are live on the connected website.
+
 ## Checks
 
 Run `npm run typecheck` and `npx expo export --platform all` from this
 directory. The repository's root `npm test` includes the mobile session, roster,
-date and rotation tests. The mobile and web dependency installs are separate.
+date, overtime and rotation tests. The mobile and web dependency installs are separate.

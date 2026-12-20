@@ -11,6 +11,7 @@ import {
 import { formatMonthLabel } from "../lib/scheduling";
 import { offsetDate, siteToday, startOfWeek, selectMobileDay, type MobileSchedule } from "../lib/mobile-calendar";
 import { forgetSession, restoreSession, revokeSession } from "./api";
+import { Overtime } from "./Overtime";
 import { SignIn } from "./SignIn";
 import { useColors } from "./theme";
 import { useSchedule } from "./useSchedule";
@@ -90,11 +91,13 @@ function Schedule({ token, onSignOut }: { token: string | null; onSignOut: (expi
   const today = useSiteToday();
   const [selected, setSelected] = useState<string | null>(null);
   const [teamTabSelected, setShowTeam] = useState(false);
+  const [overtime, setOvertime] = useState(false);
+  const [saving, setSaving] = useState(false);
   const date = selected ?? today;
   const start = startOfWeek(date);
   const { data, error, refreshing, refresh } = useSchedule(token, start, onSignOut);
   const teamName = data?.teamName && (/^\d+$/.test(data.teamName) ? "Shift " + data.teamName : data.teamName);
-  return (
+  const schedule = (
     <ScrollView ref={scroll} contentContainerStyle={s.page}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
       <View style={s.row}>
@@ -124,6 +127,28 @@ function Schedule({ token, onSignOut }: { token: string | null; onSignOut: (expi
       )}
       {data && <Text style={[s.footer, { color: colors.muted }]}>{token ? "Pull down to refresh" : "Sample schedule"} · Edmonton time</Text>}
     </ScrollView>
+  );
+  if (!token) return schedule;
+  return (
+    <>
+      {overtime
+        ? <Overtime token={token} onExpired={() => onSignOut(true)} onChanged={refresh} onSaving={setSaving} />
+        : schedule}
+      <View style={[s.nav, { borderColor: colors.line }]}>
+        {(["Schedule", "Overtime"] as const).map(label => {
+          const active = overtime === (label === "Overtime");
+          const color = active ? colors.accent : colors.muted;
+          return (
+            <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: active, disabled: saving }}
+              disabled={saving} onPress={() => setOvertime(label === "Overtime")}
+              style={({ pressed }) => [s.navItem, pressed && s.pressed]}>
+              <Feather name={label === "Overtime" ? "clock" : "calendar"} size={21} color={color} />
+              <Text style={[s.caption, { color }]}>{label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </>
   );
 }
 
@@ -259,6 +284,8 @@ function Calendar({ data, date, today, teamName, showTeam, setShowTeam, setSelec
 }
 
 const s = StyleSheet.create({
+  nav: { flexDirection: "row", borderTopWidth: 1 },
+  navItem: { flex: 1, minHeight: 58, alignItems: "center", justifyContent: "center", paddingVertical: 7, gap: 4 },
   message: { paddingVertical: 24, fontSize: 16, lineHeight: 22 },
   screen: { flex: 1 },
   page: { width: "100%", maxWidth: 640, alignSelf: "center", paddingHorizontal: 18, paddingVertical: 16 },

@@ -2,6 +2,15 @@ import type { AppSession } from "@/lib/types";
 
 export type ActionScope = { companyId: string; siteId: string; businessAreaId: string };
 
+/** Converts a scoped session into the database column payload used on inserts. */
+export function toDatabaseScope(scope: ActionScope) {
+  return {
+    company_id: scope.companyId,
+    site_id: scope.siteId,
+    business_area_id: scope.businessAreaId,
+  };
+}
+
 /**
  * The organization boundary a mutation is allowed to cross.
  *

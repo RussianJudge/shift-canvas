@@ -1288,6 +1288,7 @@ export async function getSchedulerSnapshot(month: string, session?: AppSession |
 }
 
 type ScheduleReferenceSnapshotOptions = {
+  requireCompleteSnapshot?: boolean;
   mobileWeek?: { start: string; employeeId: string | null; scheduleId: string | null };
   includeEmployeeCompetencies?: boolean;
   includeCompetencies?: boolean;
@@ -1357,6 +1358,7 @@ async function runScheduleReferenceSnapshot(
 
   if (!supabase) {
     console.error("Schedule reference snapshot unavailable: SUPABASE_SERVICE_ROLE_KEY is missing or invalid.");
+    if (options.requireCompleteSnapshot) throw new Error("Schedule data unavailable");
     return emptySnapshot(await monthInput);
   }
 
@@ -1439,7 +1441,7 @@ async function runScheduleReferenceSnapshot(
   const completedMonths =
     completedSetWindow === "extended" ? getExtendedMonthBounds(month).windowMonths : [month];
   if (!scheduleReference) {
-    if (options.mobileWeek) throw new Error("Mobile roster unavailable");
+    if (options.mobileWeek || options.requireCompleteSnapshot) throw new Error("Schedule roster unavailable");
     return emptySnapshot(month);
   }
 
@@ -1611,8 +1613,8 @@ async function runScheduleReferenceSnapshot(
     ["completed_sets", completedSetsResult.error],
   ];
   logSnapshotQueryErrors("Schedule reference snapshot", queryErrors);
-  if (mobile && queryErrors.some(([, error]) => error)) {
-    throw new Error("Mobile schedule unavailable");
+  if ((mobile || options.requireCompleteSnapshot) && queryErrors.some(([, error]) => error)) {
+    throw new Error("Schedule data unavailable");
   }
 
   const assignmentRows = (assignmentsResult.data as AssignmentRow[] | null) ?? [];
@@ -1933,7 +1935,12 @@ const overtimeBoardOptions = {
   completedSetWindow: "extended",
 } satisfies ScheduleReferenceSnapshotOptions;
 
-export async function getOvertimePageData(currentMonth: string, requestedMonth: string | undefined, session: AppSession) {
+export async function getOvertimePageData(
+  currentMonth: string,
+  requestedMonth: string | undefined,
+  session: AppSession,
+  { requireCompleteSnapshot = false } = {},
+) {
   if (!session.companyId) throw new Error("Overtime scope unavailable.");
   const postingMonths = session.role === "worker"
     ? []
@@ -1953,7 +1960,7 @@ export async function getOvertimePageData(currentMonth: string, requestedMonth: 
   const [availableMonths, snapshot] = await Promise.all([
     discovery,
     measureLoader("overtime.board", session.role, () =>
-      runScheduleReferenceSnapshot(selected, session, overtimeBoardOptions),
+      runScheduleReferenceSnapshot(selected, session, { ...overtimeBoardOptions, requireCompleteSnapshot }),
     ),
   ]);
   return { availableMonths, snapshot: { ...snapshot, unassignedEmployees: [] } };

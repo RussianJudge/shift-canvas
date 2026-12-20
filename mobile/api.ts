@@ -1,5 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import type { MobileSchedule } from "../lib/mobile-calendar";
+import type { MobileOvertime, MobileOvertimeChange } from "../lib/mobile-overtime";
 
 const storageKey = "schwifty.mobile.session.v1";
 const configured = (process.env.EXPO_PUBLIC_API_URL ?? "https://getschwifty.app").trim().replace(/\/+$/, "");
@@ -77,4 +78,24 @@ export async function loadWeek(token: string, start: string, controller: AbortCo
     throw new ApiError("Your schedule could not be loaded. Please try again.", 0);
   }
   return data;
+}
+
+export async function loadOvertime(token: string, month: string | undefined, controller: AbortController): Promise<MobileOvertime> {
+  const data = await request(month ? "overtime?month=" + encodeURIComponent(month) : "overtime", {
+    headers: { Authorization: "Bearer " + token },
+  }, controller);
+  if (!Array.isArray(data?.months) || !data.months.includes(data.month) ||
+      !Array.isArray(data.available) || !Array.isArray(data.claims)) {
+    throw new ApiError("Your overtime could not be loaded.", 0);
+  }
+  return data;
+}
+
+export async function changeOvertime(token: string, change: MobileOvertimeChange) {
+  const data = await request("overtime", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  if (data?.ok !== true) throw new ApiError("Unable to confirm the change.", 0);
 }

@@ -36,6 +36,11 @@ export interface ScheduleWeek {
   days: WeekDay[];
 }
 
+/** Removes blanks, de-duplicates dates, and sorts them into stable order. */
+export function uniqueSortedDates(dates: string[]) {
+  return Array.from(new Set(dates.filter(Boolean))).sort();
+}
+
 /** Converts a calendar day into a UTC day number so date math stays timezone-safe. */
 function toUtcDayNumber(isoDate: string) {
   const [year, month, day] = isoDate.split("-").map(Number);
