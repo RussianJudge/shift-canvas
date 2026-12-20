@@ -76,7 +76,8 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <StatusBar style="auto" />
-      <SafeAreaView style={[s.screen, { backgroundColor: colors.paper }]}>
+      <SafeAreaView style={[s.screen, { backgroundColor: colors.paper }]}
+        edges={token ? ["left", "right", "bottom"] : undefined}>
         {token === undefined ? <ActivityIndicator style={s.screen} color={colors.accent} />
           : token || demo ? <Schedule token={token} onSignOut={signOut} />
           : <SignIn notice={notice} onLogin={setToken} onDemo={() => setDemo(true)} />}
@@ -131,9 +132,11 @@ function Schedule({ token, onSignOut }: { token: string | null; onSignOut: (expi
   if (!token) return schedule;
   return (
     <>
-      {overtime
-        ? <Overtime token={token} onExpired={() => onSignOut(true)} onChanged={refresh} onSaving={setSaving} />
-        : schedule}
+      <SafeAreaView edges={["top"]} style={[s.screen, overtime && { backgroundColor: colors.overtime.canvas }]}>
+        {overtime
+          ? <Overtime token={token} onExpired={() => onSignOut(true)} onChanged={refresh} onSaving={setSaving} />
+          : schedule}
+      </SafeAreaView>
       <View style={[s.nav, { borderColor: colors.line }]}>
         {(["Schedule", "Overtime"] as const).map(label => {
           const active = overtime === (label === "Overtime");
