@@ -7,6 +7,23 @@ function previewSchedule(date: string) {
   return selectMobileDay(previewWeek(startOfWeek(date)), date);
 }
 
+test("the demo switches team rosters across weeks without changing the personal schedule", () => {
+  const start = "2026-01-05";
+  const home = previewWeek(start);
+  const other = home.teams?.find(team => team.id !== home.teamId);
+  assert.ok(other);
+  for (const monday of [start, offsetDate(start, 7)]) {
+    const away = previewWeek(monday, other.id);
+    assert.equal(away.teamId, other.id);
+    assert.equal(away.homeTeamId, home.teamId);
+    assert.equal(away.hasPersonal, true);
+    assert.equal(away.personal, null);
+    assert.ok(away.roster.every(row => row.week.length === 7 && row.week.every(day => day.code)));
+    assert.notDeepEqual(away.roster.map(row => row.name), home.roster.map(row => row.name));
+  }
+  assert.deepEqual(previewWeek(start), home);
+});
+
 test("the mobile preview uses the Edmonton calendar day, including daylight time", () => {
   assert.equal(siteToday(new Date("2026-01-01T06:30:00Z")), "2025-12-31");
   assert.equal(siteToday(new Date("2026-07-01T06:30:00Z")), "2026-07-01");

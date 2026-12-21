@@ -118,14 +118,14 @@ export function findNextAssignment(days: PersonalDay[], today: string) {
   return days.find((day) => !day.isOutsideMonth && day.date >= today && day.isWorking) ?? null;
 }
 
-export type UpcomingEntry = {
+type AssignmentSummary = Pick<PersonalDay, "code" | "shiftLabel" | "shiftKind" | "colorToken" | "isWorking"> & {
+  workTeam?: string;
+  detail?: string | null;
+};
+
+export type UpcomingEntry = AssignmentSummary & {
   startDate: string;
   endDate: string;
-  code: string;
-  shiftLabel: string;
-  shiftKind: ShiftKind;
-  colorToken: string;
-  isWorking: boolean;
   dayCount: number;
 };
 
@@ -140,7 +140,7 @@ export function buildUpcomingAssignments({
   fromDate,
   limit = 4,
 }: {
-  days: Pick<PersonalDay, "date" | "isOutsideMonth" | "code" | "shiftLabel" | "shiftKind" | "colorToken" | "isWorking">[];
+  days: (Pick<PersonalDay, "date" | "isOutsideMonth"> & AssignmentSummary)[];
   fromDate: string;
   limit?: number;
 }): UpcomingEntry[] {
@@ -154,6 +154,7 @@ export function buildUpcomingAssignments({
     const previous = entries[entries.length - 1];
     const isSameRun =
       previous && previous.code === day.code && previous.shiftLabel === day.shiftLabel &&
+      previous.workTeam === day.workTeam && previous.detail === day.detail &&
       previous.endDate === previousDate(day.date);
 
     if (isSameRun) {
@@ -170,6 +171,8 @@ export function buildUpcomingAssignments({
       shiftKind: day.shiftKind,
       colorToken: day.colorToken,
       isWorking: day.isWorking,
+      workTeam: day.workTeam,
+      detail: day.detail,
       dayCount: 1,
     });
   }

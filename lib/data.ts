@@ -1,7 +1,7 @@
 import "server-only";
 import { cache } from "react";
 import { offsetDate } from "@/lib/mobile-calendar";
-import { resolveMobileCrew } from "@/lib/mobile-schedule";
+import { resolveMobileTeams } from "@/lib/mobile-schedule";
 import { ALL_SCHEDULES_PARAM } from "@/lib/schedule-context";
 import { buildPersonalMonth } from "@/lib/personal-schedule";
 
@@ -1289,7 +1289,7 @@ export async function getSchedulerSnapshot(month: string, session?: AppSession |
 
 type ScheduleReferenceSnapshotOptions = {
   requireCompleteSnapshot?: boolean;
-  mobileWeek?: { start: string; employeeId: string | null; scheduleId: string | null };
+  mobileWeek?: { start: string; employeeId: string | null; scheduleId: string | null; teamId: string | null };
   includeEmployeeCompetencies?: boolean;
   includeCompetencies?: boolean;
   includeTimeCodes?: boolean;
@@ -1448,20 +1448,23 @@ async function runScheduleReferenceSnapshot(
   // Do not fall back to someone else's crew for a worker without a home team.
   // Resolve the current employee from the same scoped roster we render.
   const mobile = options.mobileWeek;
-  const mobileCrew = mobile && session && resolveMobileCrew(scheduleReference.schedules, { ...mobile, role: session.role });
-  if (mobile && !mobileCrew) {
+  const mobileTeams = mobile && session && resolveMobileTeams(
+    scheduleReference.schedules, { ...mobile, role: session.role }, mobile.teamId,
+  );
+  if (mobile && !mobileTeams?.selected) {
     if (scheduleReference.errors.some(([, error]) => error)) throw new Error("Mobile roster unavailable");
     return emptySnapshot(month);
   }
-  const resolvedScheduleDataScheduleId = mobileCrew?.id ?? (
+  const resolvedScheduleDataScheduleId = mobileTeams?.selected?.id ?? (
     scheduleSelection ? resolvePreferredScheduleId(scheduleReference.schedules, scheduleSelection) : null
   );
   const scheduleForDataWindow = resolvedScheduleDataScheduleId
     ? scheduleReference.schedules.find((schedule) => schedule.id === resolvedScheduleDataScheduleId) ?? null
     : null;
+  const includePersonal = mobileTeams?.hasPersonal && mobileTeams.selected === mobileTeams.home;
   const { monthStart: windowStart, monthEnd } =
     mobile
-      ? { monthStart: mobile.start, monthEnd: offsetDate(mobile.start, 20) }
+      ? { monthStart: mobile.start, monthEnd: offsetDate(mobile.start, includePersonal ? 20 : 6) }
       : assignmentWindow === "extended"
         ? getExtendedMonthBounds(month)
         : assignmentWindow === "schedule-page"
@@ -1591,7 +1594,7 @@ async function runScheduleReferenceSnapshot(
           return query;
         })()
       : Promise.resolve({ data: [], error: null }),
-    scheduleSelection && resolvedScheduleDataScheduleId
+    (scheduleSelection || mobile) && resolvedScheduleDataScheduleId
       ? getScheduleEmployeeOrder(session, resolvedScheduleDataScheduleId)
       : Promise.resolve({}),
     // Workers may have had to wait for the picker. Read only the chosen month.
@@ -1669,7 +1672,7 @@ async function runScheduleReferenceSnapshot(
   endProjections?.();
   return {
     month,
-    ...(scheduleSelection ? { scheduleEmployeeOrderBySchedule } : {}),
+    ...(scheduleSelection || mobile ? { scheduleEmployeeOrderBySchedule } : {}),
     productionUnits: [],
     competencies: includeCompetencies
       ? mapCompetencies((competenciesResult.data as CompetencyRow[] | null) ?? [])

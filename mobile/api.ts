@@ -69,11 +69,12 @@ export async function revokeSession(token: string) {
   await request("session", { method: "DELETE", headers: { Authorization: "Bearer " + token } });
 }
 
-export async function loadWeek(token: string, start: string, controller: AbortController): Promise<MobileSchedule> {
-  const data = await request("schedule?week=" + start, {
+export async function loadWeek(token: string, start: string, controller: AbortController, teamId: string | null): Promise<MobileSchedule> {
+  const path = "schedule?week=" + start + (teamId ? "&team=" + encodeURIComponent(teamId) : "");
+  const data = await request(path, {
     headers: { Authorization: "Bearer " + token },
   }, controller);
-  if (data?.weekStart !== start || !Array.isArray(data.roster) ||
+  if (data?.weekStart !== start || (teamId && data.teamId !== teamId) || !Array.isArray(data.roster) ||
       (data.personal !== null && data.personal?.length !== 21)) {
     throw new ApiError("Your schedule could not be loaded. Please try again.", 0);
   }

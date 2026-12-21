@@ -2,6 +2,7 @@ import { buildUpcomingAssignments, type PersonalDay } from "./personal-schedule"
 
 export type MobileDay = Pick<PersonalDay, "date" | "shiftKind" | "shiftLabel" | "code" | "colorToken" | "isWorking"> & {
   detail: string | null;
+  workTeam?: string;
 };
 
 export type MobileRosterRow = {
@@ -11,10 +12,19 @@ export type MobileRosterRow = {
   week: Pick<MobileDay, "code" | "colorToken">[];
 };
 
+export type MobileTeam = { id: string; name: string };
+
 export type MobileSchedule = {
   weekStart: string;
   displayName: string;
   teamName: string | null;
+  // Optional while older deployments still serve the home-only response.
+  teamId?: string | null;
+  homeTeamId?: string | null;
+  teams?: MobileTeam[];
+  hasPersonal?: boolean;
+  // Older servers only send personal shifts, which can differ from the crew's rotation.
+  teamWeek?: MobileDay["shiftKind"][];
   personal: MobileDay[] | null;
   roster: MobileRosterRow[];
 };
@@ -57,5 +67,5 @@ export function selectMobileDay(data: MobileSchedule, date: string) {
     days: (data.personal ?? []).slice(index + 1, index + 15).map(day => ({ ...day, isOutsideMonth: false })),
     fromDate: date, limit: 14,
   });
-  return { week, day: week[index], team, upcoming };
+  return { week, day: week[index], team, teamShift: data.teamWeek?.[index], upcoming };
 }

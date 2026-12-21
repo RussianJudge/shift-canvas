@@ -39,8 +39,15 @@ Camera or the Android Expo Go scanner. Keep the terminal open while testing.
 See [Expo's device guide](https://docs.expo.dev/get-started/start-developing/).
 
 Tap a day or an upcoming shift to see its details. The arrows move one week
-at a time. Team shows that day's roster. Accounts without a linked employee
-have no personal assignments.
+at a time. In Team, tap the team name below the tabs to switch rosters. The
+selection stays in memory across week changes. My schedule always shows your own
+assignments. Accounts without a linked employee have no personal assignments.
+
+`GET /api/mobile/schedule?week=YYYY-MM-DD` takes a Monday and defaults to the
+account's home team. The response includes `teams` (ID and name only), `teamId`,
+`homeTeamId` and `hasPersonal`. Pass `&team=<id>` from that list for another
+team's seven-day roster and rotation. Only the home response includes the
+linked employee's 21 personal days. Unavailable teams return 404.
 
 ## Overtime
 

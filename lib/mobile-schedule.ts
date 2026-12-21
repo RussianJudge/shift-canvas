@@ -1,5 +1,6 @@
 import { offsetDate, type MobileDay, type MobileSchedule } from "./mobile-calendar";
 import { buildPersonalMonth } from "./personal-schedule";
+import { shiftForDate } from "./scheduling";
 import { parseTemporaryLoanAssignmentNote } from "./temporary-loans";
 import type { AppSession, Schedule, SchedulerSnapshot, StoredAssignment } from "./types";
 
@@ -12,26 +13,40 @@ export function resolveMobileCrew(schedules: Schedule[], viewer: Viewer) {
   return home ?? (viewer.role !== "worker" ? schedules.find(schedule => schedule.isActive) : undefined);
 }
 
+// Both the picker and the loader must use the same session-scoped choices.
+export function resolveMobileTeams(schedules: Schedule[], viewer: Viewer, teamId?: string | null) {
+  const home = resolveMobileCrew(schedules, viewer);
+  const teams = home ? schedules.filter(team => team.isActive || team.id === home.id) : [];
+  const selected = teamId == null ? home : teams.find(team => team.id === teamId);
+  const hasPersonal = !!home?.employees.some(employee => employee.id === viewer.employeeId);
+  return { home, teams, selected, hasPersonal };
+}
+
 export function buildMobileSchedule(
   snapshot: Pick<SchedulerSnapshot, "schedules" | "assignments" | "projectedAssignments" | "competencies" | "timeCodes">,
   viewer: Viewer & Pick<AppSession, "displayName">,
   weekStart: string,
   order: Record<string, string[]> = {},
+  teamId?: string | null,
 ): MobileSchedule {
   const { schedules, competencies, timeCodes } = snapshot;
-  const crew = resolveMobileCrew(schedules, viewer);
+  const { home, teams, selected: crew, hasPersonal } = resolveMobileTeams(schedules, viewer, teamId);
   const result: MobileSchedule = {
     weekStart, displayName: viewer.displayName, teamName: crew?.name ?? null, personal: null, roster: [],
+    teamId: crew?.id ?? null, homeTeamId: home?.id ?? null, hasPersonal,
+    teams: teams.map(({ id, name }) => ({ id, name })),
   };
   if (!crew) return result;
 
-  const dates = Array.from({ length: 21 }, (_, i) => ({
+  const personalView = crew === home && hasPersonal;
+  const dates = Array.from({ length: personalView ? 21 : 7 }, (_, i) => ({
     date: offsetDate(weekStart, i), isWeekend: i % 7 >= 5,
   }));
+  result.teamWeek = dates.slice(0, 7).map(day => shiftForDate(crew, day.date));
   const byEmployee = new Map<string, StoredAssignment[]>();
   // Preserve projection precedence without exposing the raw assignment or notes.
   for (const row of [...snapshot.assignments, ...snapshot.projectedAssignments]) {
-    if (row.scheduleId !== crew.id || row.date < weekStart || row.date > dates[20].date) continue;
+    if (row.scheduleId !== crew.id || row.date < weekStart || row.date > dates[dates.length - 1].date) continue;
     const rows = byEmployee.get(row.employeeId) ?? [];
     rows.push(row);
     byEmployee.set(row.employeeId, rows);
@@ -51,7 +66,7 @@ export function buildMobileSchedule(
   rows.sort((a, b) => (positions.get(a.employee.id) ?? Infinity) - (positions.get(b.employee.id) ?? Infinity));
 
   for (const { employee, borrowed } of rows) {
-    const mine = !borrowed && employee.id === viewer.employeeId;
+    const mine = personalView && !borrowed && employee.id === viewer.employeeId;
     const days = buildPersonalMonth({
       employeeId: employee.id, scheduleId: crew.id, monthDays: mine ? dates : dates.slice(0, 7),
       assignments: byEmployee.get(employee.id) ?? [], projectedAssignments: [], competencies, timeCodes,
@@ -61,12 +76,14 @@ export function buildMobileSchedule(
       if (loan.role === "source") {
         const target = teamNames.get(loan.targetScheduleId ?? "");
         return { date, shiftKind, code: "LN", shiftLabel: "On loan", isWorking: true,
-          colorToken: "blue", detail: target ? "Loaned to " + target : null };
+          colorToken: "blue", detail: target ? "Loaned to " + target : null, workTeam: target };
       }
       const mutual = day.notes?.startsWith("MUT|");
-      const detail = day.subScheduleName ?? day.awayScheduleName ?? (mutual ? "Mutual" : postNames.get(code));
+      const workTeam = day.subScheduleName ?? day.awayScheduleName;
+      const detail = workTeam ?? (mutual ? "Mutual" : postNames.get(code));
       return {
         date, shiftKind, isWorking, colorToken, code: code || (mutual ? "MUT" : ""),
+        workTeam: workTeam ?? undefined,
         shiftLabel: code ? day.shiftLabel : mutual ? "Mutual" : "No assignment",
         detail: detail ?? null,
       };

@@ -29,3 +29,7 @@ test("overtime claim, release, cancellation, notifications and stale claim clean
 test("mobile overtime: signed-in access, eligibility, confirmation, ownership, claim and release", () => {
   assert.match(runFixture("mobile-overtime.cjs"), /mobile overtime passed/);
 });
+
+test("mobile schedule: team picker scope, roster ordering and selected week read window", () => {
+  assert.match(runFixture("mobile-schedule.cjs"), /mobile schedule passed/);
+});
