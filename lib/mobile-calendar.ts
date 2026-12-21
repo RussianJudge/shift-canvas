@@ -29,10 +29,12 @@ export type MobileSchedule = {
   roster: MobileRosterRow[];
 };
 
+const siteDate = new Intl.DateTimeFormat("en-CA", {
+  year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Edmonton",
+});
+
 export function siteToday(now = new Date()) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Edmonton",
-  }).formatToParts(now);
+  const parts = siteDate.formatToParts(now);
   return ["year", "month", "day"].map(type => parts.find(part => part.type === type)?.value).join("-");
 }
 

@@ -1,6 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import type { MobileSchedule } from "../lib/mobile-calendar";
 import type { MobileMutualChange, MobileMutuals } from "../lib/mobile-mutuals";
+import type { MailCategory, MobileInbox, NotificationChange } from "../lib/mobile-notifications";
 import type { MobileOvertime, MobileOvertimeChange } from "../lib/mobile-overtime";
 
 const storageKey = "schwifty.mobile.session.v1";
@@ -119,4 +120,36 @@ export async function changeMutual(token: string, change: MobileMutualChange): P
   });
   if (data?.ok !== true) throw new ApiError("Unable to confirm the change.", 0);
   return data.message;
+}
+
+function notificationRequest(token: string, view: string, controller: AbortController) {
+  return request("notifications?view=" + view, { headers: { Authorization: "Bearer " + token } }, controller);
+}
+
+export async function loadUnreadCount(token: string, controller: AbortController): Promise<number> {
+  const data = await notificationRequest(token, "count", controller);
+  if (!Number.isInteger(data?.unread)) throw new ApiError("Unable to load unread count.", 0);
+  return data.unread;
+}
+
+export async function loadInbox(token: string, unreadOnly: boolean, controller: AbortController): Promise<MobileInbox> {
+  const data = await notificationRequest(token, unreadOnly ? "unread" : "all", controller);
+  if (!Array.isArray(data?.items) || !Number.isInteger(data.unread)) {
+    throw new ApiError("Unable to load notifications.", 0);
+  }
+  return data;
+}
+
+export async function loadEmailPreferences(token: string, controller: AbortController): Promise<MailCategory[]> {
+  const data = await notificationRequest(token, "settings", controller);
+  if (!Array.isArray(data?.subscriptions)) throw new ApiError("Unable to load email preferences.", 0);
+  return data.subscriptions;
+}
+
+export async function changeNotification(token: string, change: NotificationChange) {
+  const data = await request("notifications", {
+    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  if (data?.ok !== true) throw new ApiError("Unable to save the change.", 0);
 }

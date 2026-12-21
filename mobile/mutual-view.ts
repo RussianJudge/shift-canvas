@@ -2,15 +2,18 @@ import type { MobileMutuals, MutualShifts } from "../lib/mobile-mutuals";
 import { offsetDate } from "../lib/mobile-calendar";
 import { dateRange, shiftCountText } from "./board-view";
 
-export function mutualCards(board: MobileMutuals, mine: boolean) {
+export function mutualCards(board: MobileMutuals, mine: boolean, reviewId?: string) {
   if (!mine) return board.posts.filter(post => !post.own);
-  return [
+  const cards = [
     ...board.posts.filter(post => post.own),
     ...board.swaps.filter(swap => swap.status === "pending_leader_approval"),
     ...board.swaps.filter(swap => swap.status === "accepted"),
     ...board.posts.filter(post => !post.own && post.offers.length > 0),
     ...board.swaps.filter(swap => swap.status === "completed"),
   ];
+  const review = cards.findIndex(card => card.id === reviewId && card.status === "pending_leader_approval");
+  if (review > 0) cards.unshift(...cards.splice(review, 1));
+  return cards;
 }
 
 // Collapse consecutive dates only when every day in the run is the same kind.

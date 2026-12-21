@@ -28,6 +28,18 @@ test("shift picker starts within the site's posting window", () => {
   assert.equal(initialOfferMonth({ ...board, year: "2025" }), "2026-12");
 });
 
+test("a mutual notification brings the selected approval to the top of My mutuals", () => {
+  const data: MobileMutuals = {
+    ...board,
+    swaps: ["first", "second"].map(id => ({
+      id, status: "pending_leader_approval", approvals: [], coverage: [], canReject: true,
+    })),
+  };
+  assert.deepEqual(mutualCards(data, true, "second").map(row => row.id), ["second", "first"]);
+  assert.deepEqual(mutualCards(data, true, "expired").map(row => row.id), ["first", "second"]);
+  assert.deepEqual(mutualCards(data, false, "second"), []);
+});
+
 test("Open excludes my posts, while My mutuals includes my offers and swaps", () => {
   const post: MutualPost = {
     id: "other", team: "Shift 1", name: "Alex", dates: ["2027-01-05"], shiftKinds: ["DAY"],

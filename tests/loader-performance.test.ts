@@ -37,3 +37,7 @@ test("mobile schedule: team picker scope, roster ordering and selected week read
 test("mobile mutuals: self-service posting, offers, ownership, approvals and schedule effects", () => {
   assert.match(runFixture("mobile-mutuals.cjs"), /mobile mutuals passed/);
 });
+
+test("mobile notifications: scoped inbox, badges, lifecycle changes and email preferences", () => {
+  assert.match(runFixture("mobile-notifications.cjs"), /mobile notifications passed/);
+});

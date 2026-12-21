@@ -12,6 +12,7 @@ import { useColors } from "./theme";
 
 type Props = {
   token: string;
+  review?: { year: string; postingId?: string };
   onExpired: () => void;
   onChanged: () => void;
   onSaving: (saving: boolean) => void;
@@ -19,11 +20,11 @@ type Props = {
 
 type Sheet = { type: "create" } | { type: "review" | "apply"; id: string };
 
-export function Mutuals({ token, onExpired, onChanged, onSaving }: Props) {
+export function Mutuals({ token, review, onExpired, onChanged, onSaving }: Props) {
   const colors = useColors();
-  const [year, setYear] = useState(() => siteToday().slice(0, 4));
+  const [year, setYear] = useState(() => review?.year ?? siteToday().slice(0, 4));
   const [snapshot, setSnapshot] = useState<MobileMutuals>();
-  const [mine, setMine] = useState(false);
+  const [mine, setMine] = useState(!!review);
   const [sheet, setSheet] = useState<Sheet>();
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -113,7 +114,7 @@ export function Mutuals({ token, onExpired, onChanged, onSaving }: Props) {
 
   const close = () => setSheet(undefined);
   const canCreate = !!board?.rotation && !disabled;
-  const cards = board ? mutualCards(board, mine) : [];
+  const cards = board ? mutualCards(board, mine, review?.postingId) : [];
   const actions = { disabled, submit };
   return (
     <View style={[s.container, { backgroundColor: colors.board.canvas }]}>

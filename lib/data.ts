@@ -405,7 +405,7 @@ function getDataClient() {
  * Admins can see the whole company. Leaders and workers are narrowed to a
  * single business area inside that company/site hierarchy.
  */
-function applySessionScope(query: any, session?: AppSession | null, prefix = "") {
+export function applySessionScope(query: any, session?: AppSession | null, prefix = "") {
   if (!session?.companyId) {
     return query;
   }
@@ -2878,7 +2878,7 @@ export async function getMutualsSnapshot(month: string, session: AppSession, opt
  * The shell used to read fifty whole rows to render a count, on every page.
  * This asks the database for the count instead.
  */
-export async function countUnreadNotificationsForViewer(session: AppSession) {
+export async function countUnreadNotificationsForViewer(session: AppSession, options: { throwOnError?: boolean } = {}) {
   const supabase = getDataClient();
 
   if (!supabase || !session.employeeId) {
@@ -2910,6 +2910,7 @@ export async function countUnreadNotificationsForViewer(session: AppSession) {
   }
 
   if (error) {
+    if (options.throwOnError) throw new Error("Could not load unread count.");
     console.error("Unread notification count failed to load:", error.message);
     return 0;
   }
@@ -2919,7 +2920,7 @@ export async function countUnreadNotificationsForViewer(session: AppSession) {
 
 export async function getNotificationsForViewer(
   session: AppSession,
-  options: { unreadOnly?: boolean; limit?: number } = {},
+  options: { unreadOnly?: boolean; limit?: number; throwOnError?: boolean } = {},
 ) {
   const supabase = getDataClient();
 
@@ -2963,6 +2964,7 @@ export async function getNotificationsForViewer(
   }
 
   if (error) {
+    if (options.throwOnError) throw new Error("Could not load notifications.");
     console.error("Notifications failed to load:", error.message);
     return [];
   }

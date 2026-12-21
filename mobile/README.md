@@ -1,15 +1,16 @@
 # Schwifty mobile
 
 This Expo app signs in with the same email and password as the website.
-It displays personal schedules, team rosters, overtime, and mutuals. Pull down
+It displays personal schedules, team rosters, overtime, mutuals, and notifications. Pull down
 to refresh. The app also refreshes when it returns to the foreground.
 
 ## Enable live sign-in
 
 1. Apply [the mobile session migration](../supabase/migrations/202612160001_mobile_sessions.sql)
    to the Supabase project used by the website. Deploy the Next.js app including
-   `/api/mobile/session`, `/api/mobile/schedule`, `/api/mobile/overtime`, and
-   `/api/mobile/mutuals` to `https://getschwifty.app`. Overtime and Mutuals use
+   `/api/mobile/session`, `/api/mobile/schedule`, `/api/mobile/overtime`,
+   `/api/mobile/mutuals`, and `/api/mobile/notifications` to
+   `https://getschwifty.app`. Overtime, Mutuals and Notifications use
    the existing tables and mobile sessions.
 2. Sign in with a Schwifty account. The phone stores a revocable 14-day session in
    SecureStore. Passwords and schedule data are not saved to disk by the app.
@@ -71,6 +72,18 @@ approval is required, both teams must approve before schedules change.
 `GET /api/mobile/mutuals?year=YYYY` loads the board. Changes use
 `POST /api/mobile/mutuals` with the signed-in account's mobile session.
 As with overtime, use an isolated database to test changes.
+
+## Notifications
+
+The bell shows the unread count. The All and Unread views each load up to
+100 recent notices. Tap a card to mark it read, use its link to open the
+related board, or tap the trash icon to clear it without changing the shift.
+The gear manages email subscriptions shared with the website, not device
+push notifications. The website also manages the delivery email address.
+
+`GET /api/mobile/notifications?view=all` also accepts `unread`, `count`, and
+`settings`. The same route accepts POST actions `read`, `readAll`, `dismiss`
+and `subscribe`. The server determines the recipient from the mobile session.
 
 ## Checks
 

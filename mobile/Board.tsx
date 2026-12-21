@@ -54,10 +54,11 @@ export function BoardPeriod({ month, year, onToday, previous, next, disabled }: 
   );
 }
 
-export function BoardCard({ children }: { children: ReactNode }) {
-  const { board } = useColors();
+export function BoardCard({ children, unread }: { children: ReactNode; unread?: boolean }) {
+  const { board, keyline } = useColors();
   return (
-    <View style={[s.card, s.raised, { backgroundColor: board.surface, borderColor: board.edge, shadowColor: board.shadow }]}>
+    <View style={[s.card, s.raised, { backgroundColor: board.surface, borderColor: board.edge, shadowColor: board.shadow },
+      unread && { borderColor: keyline, borderWidth: 1.5 }]}>
       {children}
     </View>
   );

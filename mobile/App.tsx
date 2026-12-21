@@ -6,12 +6,15 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { siteToday, startOfWeek } from "../lib/mobile-calendar";
+import type { NotificationDestination } from "../lib/mobile-notifications";
 import { forgetSession, restoreSession, revokeSession } from "./api";
 import { Mutuals } from "./Mutuals";
+import { Notifications } from "./Notifications";
 import { Overtime } from "./Overtime";
 import { ScheduleBoard } from "./ScheduleBoard";
 import { SignIn } from "./SignIn";
 import { useColors } from "./theme";
+import { useInbox } from "./useInbox";
 import { useSchedule } from "./useSchedule";
 
 function useSiteToday() {
@@ -75,6 +78,7 @@ const tabs = [
   { label: "Schedule", icon: "calendar" },
   { label: "Overtime", icon: "clock" },
   { label: "Mutuals", icon: "repeat" },
+  { label: "Notifications", icon: "bell" },
 ] as const;
 
 function Schedule({ token, onSignOut }: { token: string | null; onSignOut: (expired?: boolean) => void }) {
@@ -82,7 +86,10 @@ function Schedule({ token, onSignOut }: { token: string | null; onSignOut: (expi
   const today = useSiteToday();
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<typeof tabs[number]["label"]>("Schedule");
+  const [target, setTarget] = useState<NotificationDestination>();
   const [saving, setSaving] = useState(false);
+  const onExpired = () => onSignOut(true);
+  const inbox = useInbox(token, tab === "Notifications", onExpired);
   const date = selected ?? today;
   const start = startOfWeek(date);
   const week = useSchedule(token, start, onSignOut);
@@ -91,24 +98,50 @@ function Schedule({ token, onSignOut }: { token: string | null; onSignOut: (expi
       onSignOut={() => onSignOut()} setSelected={setSelected} />
   );
   if (!token) return schedule;
-  const boardProps = { token, onExpired: () => onSignOut(true), onChanged: week.refresh, onSaving: setSaving };
+  function navigate(destination: NotificationDestination) {
+    if (destination.tab === "Schedule") {
+      setSelected(destination.date);
+      week.setShowTeam(false);
+      week.refresh();
+    }
+    setTarget(destination);
+    setTab(destination.tab);
+  }
+  const boardProps = { token, onExpired, onChanged: () => {
+    week.refresh();
+    void inbox.refresh();
+  }, onSaving: setSaving };
   return (
     <>
       <SafeAreaView edges={["top"]} style={[s.screen, { backgroundColor: colors.board.canvas }]}>
         {tab === "Schedule" && schedule}
-        {tab === "Overtime" && <Overtime {...boardProps} />}
-        {tab === "Mutuals" && <Mutuals {...boardProps} />}
+        {tab === "Overtime" && <Overtime {...boardProps} initialMonth={target?.tab === tab ? target.month : undefined} />}
+        {tab === "Mutuals" && <Mutuals {...boardProps} review={target?.tab === tab ? target : undefined} />}
+        {tab === "Notifications" && <Notifications token={token} inbox={inbox} today={today}
+          onExpired={onExpired} navigate={navigate} />}
       </SafeAreaView>
       <View style={[s.nav, { borderColor: colors.line }]}>
         {tabs.map(({ label, icon }) => {
           const active = tab === label;
+          const badge = label === "Notifications" ? inbox.unread : 0;
           const color = active ? colors.accent : colors.muted;
           return (
             <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: active, disabled: saving }}
-              disabled={saving} onPress={() => setTab(label)}
+              accessibilityLabel={badge ? label + ", " + badge + " unread" : label}
+              disabled={saving} onPress={() => {
+                if (!active) {
+                  setTarget(undefined);
+                  setTab(label);
+                }
+              }}
               style={({ pressed }) => [s.navItem, pressed && s.pressed]}>
-              <Feather name={icon} size={21} color={color} />
-              <Text style={[s.caption, { color }]}>{label}</Text>
+              <View>
+                <Feather name={icon} size={21} color={color} />
+                {badge > 0 && <Text maxFontSizeMultiplier={1} style={[s.badge, { backgroundColor: colors.board.claim }]}>
+                  {badge > 99 ? "99+" : badge}
+                </Text>}
+              </View>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={[s.caption, { color }]}>{label}</Text>
             </Pressable>
           );
         })}
@@ -119,7 +152,9 @@ function Schedule({ token, onSignOut }: { token: string | null; onSignOut: (expi
 
 const s = StyleSheet.create({
   nav: { flexDirection: "row", borderTopWidth: 1 },
-  navItem: { flex: 1, minHeight: 58, alignItems: "center", justifyContent: "center", paddingVertical: 7, gap: 4 },
+  navItem: { flex: 1, minHeight: 60, alignItems: "center", justifyContent: "center", paddingVertical: 8, gap: 4 },
+  badge: { position: "absolute", top: -6, left: 14, minWidth: 17, height: 17, paddingHorizontal: 3,
+    borderRadius: 9, overflow: "hidden", color: "#fff", fontSize: 11, fontWeight: "700", lineHeight: 17, textAlign: "center" },
   screen: { flex: 1 },
   pressed: { opacity: 0.6 },
   caption: { fontSize: 13, fontWeight: "500" },

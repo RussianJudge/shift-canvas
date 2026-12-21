@@ -26,12 +26,13 @@ function shiftLabel(card: MobileOvertimeCard) {
 
 type Props = {
   token: string;
+  initialMonth?: string;
   onExpired: () => void;
   onChanged: () => void;
   onSaving: (saving: boolean) => void;
 };
 
-export function Overtime({ token, onExpired, onChanged, onSaving }: Props) {
+export function Overtime({ token, initialMonth, onExpired, onChanged, onSaving }: Props) {
   const colors = useColors();
   const [board, setBoard] = useState<MobileOvertime>();
   const [mine, setMine] = useState(false);
@@ -46,7 +47,7 @@ export function Overtime({ token, onExpired, onChanged, onSaving }: Props) {
   const read = useRef<AbortController | null>(null);
   const pending = loading || !!savingId;
 
-  async function refresh(month = board?.month) {
+  async function refresh(month = board?.month ?? initialMonth) {
     if (saving.current) return;
     read.current?.abort();
     const controller = new AbortController();

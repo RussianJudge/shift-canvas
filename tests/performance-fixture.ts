@@ -97,6 +97,8 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
       const actual = String(row[key]);
       switch (condition.slice(0, dot)) {
         case "eq": return actual === value;
+        case "is": return value === "null" && row[key] == null;
+        case "like": return value.endsWith("%") && actual.startsWith(value.slice(0, -1));
         case "neq": return actual !== value;
         case "gt": return actual > value;
         case "gte": return actual >= value;
