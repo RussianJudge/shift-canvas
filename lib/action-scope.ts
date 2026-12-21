@@ -39,3 +39,36 @@ export function canAccessScope(session: AppSession | null | undefined, scope: Ac
     session.businessAreaId === scope.businessAreaId
   );
 }
+
+export type ScopedDatabaseRow = { company_id: string; site_id: string; business_area_id: string };
+
+/** Pulls the required company/site/business-area ids out of the signed session. */
+export function getSessionScope(session: AppSession | null): ActionScope | null {
+  const siteId =
+    session?.role === "admin"
+      ? session.activeSiteId ?? session.siteId
+      : session?.siteId;
+  const businessAreaId =
+    session?.role === "admin"
+      ? session.activeBusinessAreaId ?? session.businessAreaId
+      : session?.businessAreaId;
+
+  if (!session?.companyId || !siteId || !businessAreaId) {
+    return null;
+  }
+
+  return {
+    companyId: session.companyId,
+    siteId,
+    businessAreaId,
+  };
+}
+
+/** Normalizes a scoped row from Supabase into the app-side scope shape. */
+export function scopeFromRow(row: ScopedDatabaseRow): ActionScope {
+  return {
+    companyId: row.company_id,
+    siteId: row.site_id,
+    businessAreaId: row.business_area_id,
+  };
+}

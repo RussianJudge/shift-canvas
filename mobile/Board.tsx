@@ -26,14 +26,14 @@ export function BoardTabs({ labels, second, onChange, disabled }: {
   );
 }
 
-export function BoardPeriod({ month, onToday, previous, next, disabled }: {
-  month: string; onToday?: () => void; previous?: () => void; next?: () => void; disabled?: boolean;
-}) {
+export function BoardPeriod({ month, year, onToday, previous, next, disabled }: {
+  onToday?: () => void; previous?: () => void; next?: () => void; disabled?: boolean;
+} & ({ month: string; year?: never } | { year: string; month?: never })) {
   const { board, ink, accent } = useColors();
-  const unit = onToday ? "week" : "month";
+  const unit = year ? "year" : onToday ? "week" : "month";
   return (
     <View style={s.monthRow}>
-      <Text style={[s.month, { color: ink }]}>{formatMonthLabel(month)}</Text>
+      <Text style={[s.month, { color: ink }]}>{month !== undefined ? formatMonthLabel(month) : year}</Text>
       {onToday && (
         <Pressable accessibilityRole="button" onPress={onToday} style={({ pressed }) => [s.today, pressed && s.pressed]}>
           <Text style={[s.tabText, { color: accent }]}>Today</Text>
@@ -72,26 +72,34 @@ export function PostChip({ code }: { code: string }) {
   );
 }
 
-export function ShiftSummary({ dates, dateLabel, shiftKind, badge, team, code, detail, rosterSize }: {
+export function ShiftHeading({ dates, dateLabel, shiftKind, badge }: {
   dates: string; dateLabel?: string; shiftKind?: ShiftKind | null; badge?: string;
-  team: string; code?: string; detail?: string | null; rosterSize?: number;
 }) {
-  const { board, ink, muted } = useColors();
+  const { board, ink } = useColors();
   const working = shiftKind === "DAY" || shiftKind === "NIGHT";
   const tint = working ? board[shiftKind] : { backgroundColor: board.post, color: board.postText };
   const icon = shiftKind === "DAY" ? "sun" : shiftKind === "NIGHT" ? "moon" : shiftKind === "OFF" ? "coffee" : "clock";
-  const showDetail = detail && ![team, code, code && postName(code), badge].some(text => text?.toLowerCase() === detail.toLowerCase());
+  return (
+    <View style={s.cardHeader}>
+      <Text accessibilityRole="header" accessibilityLabel={dateLabel} style={[s.dates, { color: ink }]}>{dates}</Text>
+      {!!badge && (
+        <View style={[s.badge, { backgroundColor: tint.backgroundColor }]}>
+          <Feather name={icon} size={17} color={tint.color} />
+          <Text style={[s.badgeText, { color: tint.color }]}>{badge}</Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+export function ShiftSummary({ team, code, detail, rosterSize, ...heading }: Parameters<typeof ShiftHeading>[0] & {
+  team: string; code?: string; detail?: string | null; rosterSize?: number;
+}) {
+  const { ink, muted } = useColors();
+  const showDetail = detail && ![team, code, code && postName(code), heading.badge].some(text => text?.toLowerCase() === detail.toLowerCase());
   return (
     <>
-      <View style={s.cardHeader}>
-        <Text accessibilityRole="header" accessibilityLabel={dateLabel} style={[s.dates, { color: ink }]}>{dates}</Text>
-        {!!badge && (
-          <View style={[s.badge, { backgroundColor: tint.backgroundColor }]}>
-            <Feather name={icon} size={17} color={tint.color} />
-            <Text style={[s.badgeText, { color: tint.color }]}>{badge}</Text>
-          </View>
-        )}
-      </View>
+      <ShiftHeading {...heading} />
       <View style={s.meta}>
         <View style={s.row}>
           <Feather name="users" size={18} color={muted} />

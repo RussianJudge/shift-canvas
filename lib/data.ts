@@ -2774,9 +2774,10 @@ async function readMutualYear(supabase: DataClient, month: string, session: AppS
   return { postingRows, applications, postingDates, applicationDates };
 }
 
-export async function getMutualsSnapshot(month: string, session: AppSession): Promise<MutualsSnapshot> {
+export async function getMutualsSnapshot(month: string, session: AppSession, options: { requireRoster?: boolean } = {}): Promise<MutualsSnapshot> {
   const supabase = getDataClient();
   if (!supabase || !session.companyId) {
+    if (options.requireRoster) throw new Error("Mutual roster unavailable");
     return { month, schedules: [], postings: [], settings: DEFAULT_MUTUAL_SETTINGS };
   }
   const [roster, settings, year] = await Promise.all([
@@ -2784,6 +2785,9 @@ export async function getMutualsSnapshot(month: string, session: AppSession): Pr
     readMutualSettings(session),
     readMutualYear(supabase, month, session),
   ]);
+  if (options.requireRoster && (!roster || roster.errors.some(([, error]) => error))) {
+    throw new Error("Mutual roster unavailable");
+  }
   const schedules = roster?.schedules ?? [];
   const { postingRows, applications, postingDates, applicationDates } = year;
   if (!postingRows.length) return { month, schedules, postings: [], settings };

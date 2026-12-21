@@ -1,0 +1,145 @@
+// Real mobile session, year loader and shared actions. Never contact a live database.
+const assert = require("node:assert/strict");
+const { createMobileSession } = require("../../lib/mobile-session.ts");
+const { makeFixtures, fixtureRead } = require("../performance-fixture.ts");
+const { siteToday } = require("../../lib/mobile-calendar.ts");
+const token = createMobileSession();
+const year = siteToday().slice(0, 4);
+const start = year + "-04-01";
+const tables = makeFixtures(0);
+const scope = { company_id: "company", site_id: "site", business_area_id: "area" };
+const login = { user_id: "worker", token_hash: token.tokenHash, expires_at: token.expiresAt };
+tables.mobile_sessions = [login];
+tables.mutual_settings = [{ ...scope, posting_horizon_months: 12, max_shifts_per_posting: 2, require_leader_approval: true }];
+tables.schedules[0].start_date = start;
+tables.schedules[1].start_date = year + "-04-07";
+tables.mutual_shift_postings[0].month_key = start.slice(0, 7);
+tables.mutual_shift_posting_dates[0].swap_date = start;
+tables.mutual_shift_application_dates[0].swap_date = year + "-04-10";
+tables.time_codes = [{ ...scope, id: "mutual", code: "M", label: "Mutual" }];
+tables.profiles.push({ ...tables.profiles[0], id: "other", employee_id: "emp41", schedule_id: "team1" });
+tables.profiles.push({ ...tables.profiles[0], id: "third", employee_id: "emp43", schedule_id: "team1" });
+tables.profiles[1].employee_id = "emp4";
+tables.profiles.push({ ...tables.profiles[1], id: "second", employee_id: "emp44", schedule_id: "team1" });
+const invalidated = new Set();
+const writes = [];
+function stub(name, exports) {
+  const id = require.resolve(name);
+  require.cache[id] = { id, filename: id, loaded: true, exports };
+}
+stub("next/cache", { revalidatePath: path => invalidated.add(path) });
+stub("next/server", { after: () => {} });
+stub("../../lib/email.tsx", {});
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input);
+  assert.equal(url.origin, "https://fixture.invalid");
+  const table = url.pathname.split("/").at(-1);
+  if (init.method === "HEAD") return new Response(null, { headers: { "content-range": "*/0" } });
+  if (init.method !== "GET") {
+    const body = init.body ? JSON.parse(init.body) : [];
+    writes.push({ table, method: init.method, body, params: url.searchParams });
+    return Response.json(body);
+  }
+  if (table === "notifications") return Response.json([]);
+  const { page, range } = fixtureRead(tables, url);
+  return Response.json(page, { headers: { "content-range": range } });
+};
+
+const { GET, POST } = require("../../app/api/mobile/mutuals/route.ts");
+const url = "https://fixture.invalid/api/mobile/mutuals";
+const headers = { Authorization: "Bearer " + token.token, "Content-Type": "application/json" };
+async function read() {
+  const response = await GET(new Request(url + "?year=" + year, { headers }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  const result = await response.json();
+  assert.doesNotMatch(JSON.stringify(result), /employeeId|ownerEmployeeId|companyId|@example|applicantScheduleId|emp41/);
+  return result;
+}
+async function change(input, status = 200) {
+  writes.length = 0;
+  const response = await POST(new Request(url, { method: "POST", headers, body: JSON.stringify({ year, ...input }) }));
+  const result = await response.json();
+  assert.equal(response.status, status, JSON.stringify({ input, result }));
+  if (status !== 200) assert.equal(writes.length, 0);
+  else assert.equal(result.ok, true);
+}
+async function run() {
+  assert.equal((await GET(new Request(url))).status, 401);
+  assert.equal((await POST(new Request(url, { method: "POST" }))).status, 401);
+  assert.equal((await GET(new Request(url + "?year=20xx", { headers }))).status, 400);
+  const original = await read();
+  assert.equal(original.posts[0].own, true);
+  assert.equal(original.posts[0].offers[0].name, "Fixture 41");
+  assert.equal(original.posts[0].canApply, false);
+  const create = { action: "create", dates: [start] };
+  await change({ ...create, employeeId: "emp1" }, 400);
+  await change({ ...create, dates: [year + "-02-30"] }, 400);
+  await change({ ...create, dates: [start, start] }, 400);
+  await change({ ...create, dates: [start, year + "-04-02", year + "-04-03"] }, 409);
+  await change({ ...create, dates: [year + "-04-07"] }, 409);
+  await change(create);
+  assert.equal(writes[0].body.owner_employee_id, "emp0");
+  assert.equal(writes[1].body[0].shift_kind, "DAY");
+  const apply = { action: "apply", id: "post", dates: [year + "-04-10"] };
+  await change({ ...apply, dates: [start] }, 409);
+  await change({ action: "cancel", id: "post" });
+  assert.equal(writes[0].method, "DELETE");
+  login.user_id = "third";
+  const open = (await read()).posts[0];
+  assert.equal(open.count, 1);
+  assert.deepEqual(open.offers, []);
+  assert.equal(open.canApply, true);
+  await change({ ...apply, dates: [year + "-04-07", year + "-04-08"] }, 409);
+  await change(apply);
+  assert.equal(writes[0].body.applicant_employee_id, "emp43");
+  assert.equal(writes[1].body[0].shift_kind, "NIGHT");
+  const accept = { action: "accept", id: "post", offerId: "application" };
+  await change(accept, 409);
+  await change({ action: "cancel", id: "post" }, 409);
+  await change({ ...accept, action: "withdraw" }, 409);
+  login.user_id = "other";
+  assert.equal((await read()).posts[0].canApply, false);
+  await change(apply, 409);
+  await change({ ...accept, action: "withdraw" });
+  assert.equal(writes[0].params.get("id"), "eq.application");
+  login.user_id = "worker";
+  await change(accept);
+  assert.equal(writes[0].body.status, "pending_leader_approval");
+  assert.ok(writes.some(write => write.table === "notifications"));
+  assert.ok(!writes.some(write => write.table === "schedule_assignments"));
+  Object.assign(tables.mutual_shift_postings[0], writes[0].body);
+  tables.mutual_shift_applications[0].status = "accepted";
+  await change(accept, 409);
+  const approve = { action: "approve", id: "post", side: "owner" };
+  await change(approve, 409);
+  assert.equal((await read()).swaps[0].coverage[0].dates[0], year + "-04-10");
+  login.user_id = "other";
+  assert.equal((await read()).swaps[0].coverage[0].dates[0], start);
+  login.user_id = "third";
+  assert.deepEqual((await read()).swaps, []);
+  login.user_id = "leader";
+  const pending = (await read()).swaps[0];
+  assert.deepEqual(pending.approvals.map(side => side.canApprove), [true, false]);
+  await change({ ...approve, side: "applicant" }, 409);
+  await change({ action: "reject", id: "post" });
+  assert.equal(writes[0].body.status, "rejected");
+  await change(approve);
+  assert.ok(!writes.some(write => write.table === "schedule_assignments"));
+  Object.assign(tables.mutual_shift_postings[0], writes[0].body);
+  await change(approve, 409);
+  login.user_id = "second";
+  await change({ ...approve, side: "applicant" });
+  assert.ok(invalidated.has("/schedule"));
+  assert.ok(writes.some(write => write.table === "schedule_assignments" && write.body.length === 4));
+  assert.ok(writes.some(write => write.table === "mutual_shift_postings" && write.body.status === "accepted"));
+  login.user_id = "worker";
+  tables.mutual_settings[0].require_leader_approval = false;
+  tables.mutual_shift_postings[0].status = "open";
+  tables.mutual_shift_applications[0].status = "open";
+  await change(accept);
+  assert.ok(writes.some(write => write.table === "schedule_assignments"));
+  assert.ok(writes.some(write => write.table === "mutual_shift_postings" && write.body.status === "accepted"));
+  console.log("mobile mutuals passed");
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });

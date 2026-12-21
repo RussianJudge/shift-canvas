@@ -1,15 +1,16 @@
 # Schwifty mobile
 
 This Expo app signs in with the same email and password as the website.
-It displays personal schedules, the current team roster, and overtime. Pull down
+It displays personal schedules, team rosters, overtime, and mutuals. Pull down
 to refresh. The app also refreshes when it returns to the foreground.
 
 ## Enable live sign-in
 
 1. Apply [the mobile session migration](../supabase/migrations/202612160001_mobile_sessions.sql)
    to the Supabase project used by the website. Deploy the Next.js app including
-   `/api/mobile/session`, `/api/mobile/schedule`, and `/api/mobile/overtime` to
-   `https://getschwifty.app`. Overtime uses the existing tables and mobile sessions.
+   `/api/mobile/session`, `/api/mobile/schedule`, `/api/mobile/overtime`, and
+   `/api/mobile/mutuals` to `https://getschwifty.app`. Overtime and Mutuals use
+   the existing tables and mobile sessions.
 2. Sign in with a Schwifty account. The phone stores a revocable 14-day session in
    SecureStore. Passwords and schedule data are not saved to disk by the app.
 
@@ -59,8 +60,20 @@ All roles act as themselves in the app. If a connection drops while saving,
 check My claims before retrying. Use a test account and isolated database for
 write tests: changes are live on the connected website.
 
+## Mutuals
+
+Choose a year and tap **+** to post regular shifts from your own rotation.
+In **Open**, apply by offering the same number of shifts in return.
+**My mutuals** shows your posts, offers, swaps, and any leader approvals
+you can act on. Review applications on your posts before accepting. When
+approval is required, both teams must approve before schedules change.
+
+`GET /api/mobile/mutuals?year=YYYY` loads the board. Changes use
+`POST /api/mobile/mutuals` with the signed-in account's mobile session.
+As with overtime, use an isolated database to test changes.
+
 ## Checks
 
 Run `npm run typecheck` and `npx expo export --platform all` from this
 directory. The repository's root `npm test` includes the mobile session, roster,
-date, overtime and rotation tests. The mobile and web dependency installs are separate.
+date, overtime, mutuals and rotation tests. The mobile and web dependency installs are separate.

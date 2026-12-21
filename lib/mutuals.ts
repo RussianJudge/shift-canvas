@@ -1,5 +1,5 @@
 import { createAssignmentKey, getMonthDays, shiftForDate } from "@/lib/scheduling";
-import type { Schedule, ShiftKind } from "@/lib/types";
+import type { ShiftKind } from "@/lib/types";
 
 const mutualDate = new Intl.DateTimeFormat("en-US", {
   month: "short",
@@ -35,7 +35,7 @@ export function getMutualDateWindow(horizonMonths: number, now = new Date()) {
   return { limit, years, resolveMonth };
 }
 
-export function getMutualShiftDates(schedule: Schedule, month: string, limit: string) {
+export function getMutualShiftDates(schedule: Parameters<typeof shiftForDate>[0], month: string, limit: string) {
   return getMonthDays(month).flatMap(({ date }) => {
     if (date > limit) return [];
     const shiftKind = shiftForDate(schedule, date);

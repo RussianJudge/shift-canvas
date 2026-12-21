@@ -1,5 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import type { MobileSchedule } from "../lib/mobile-calendar";
+import type { MobileMutualChange, MobileMutuals } from "../lib/mobile-mutuals";
 import type { MobileOvertime, MobileOvertimeChange } from "../lib/mobile-overtime";
 
 const storageKey = "schwifty.mobile.session.v1";
@@ -99,4 +100,23 @@ export async function changeOvertime(token: string, change: MobileOvertimeChange
     body: JSON.stringify(change),
   });
   if (data?.ok !== true) throw new ApiError("Unable to confirm the change.", 0);
+}
+
+export async function loadMutuals(token: string, year: string, controller: AbortController): Promise<MobileMutuals> {
+  const data = await request("mutuals?year=" + encodeURIComponent(year), {
+    headers: { Authorization: "Bearer " + token },
+  }, controller);
+  if (data?.year !== year || !Array.isArray(data.posts) || !Array.isArray(data.swaps)) {
+    throw new ApiError("Your mutuals could not be loaded.", 0);
+  }
+  return data;
+}
+
+export async function changeMutual(token: string, change: MobileMutualChange): Promise<string> {
+  const data = await request("mutuals", {
+    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  if (data?.ok !== true) throw new ApiError("Unable to confirm the change.", 0);
+  return data.message;
 }

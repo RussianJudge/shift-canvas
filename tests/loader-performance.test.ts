@@ -33,3 +33,7 @@ test("mobile overtime: signed-in access, eligibility, confirmation, ownership, c
 test("mobile schedule: team picker scope, roster ordering and selected week read window", () => {
   assert.match(runFixture("mobile-schedule.cjs"), /mobile schedule passed/);
 });
+
+test("mobile mutuals: self-service posting, offers, ownership, approvals and schedule effects", () => {
+  assert.match(runFixture("mobile-mutuals.cjs"), /mobile mutuals passed/);
+});
