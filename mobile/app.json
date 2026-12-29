@@ -2,6 +2,9 @@
   "expo": {
     "name": "Schwifty",
     "slug": "schwifty-mobile",
+    "scheme": "schwifty",
+    "ios": { "bundleIdentifier": "app.getschwifty.mobile" },
+    "android": { "package": "app.getschwifty.mobile" },
     "version": "0.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -12,7 +15,8 @@
     ],
     "plugins": [
       "expo-font",
-      "expo-secure-store"
+      "expo-secure-store",
+      ["expo-notifications", { "defaultChannel": "schwifty-updates", "color": "#ff601c" }]
     ]
   }
 }

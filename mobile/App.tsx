@@ -15,6 +15,7 @@ import { ScheduleBoard } from "./ScheduleBoard";
 import { SignIn } from "./SignIn";
 import { useColors } from "./theme";
 import { useInbox } from "./useInbox";
+import { clearDeviceAlerts, usePush } from "./usePush";
 import { useSchedule } from "./useSchedule";
 
 function useSiteToday() {
@@ -51,13 +52,14 @@ export default function App() {
     setNotice(expired ? "Your session has ended. Please sign in again." : "");
     setToken(null);
     if (!token) return;
+    void clearDeviceAlerts().catch(() => {});
     const [local, server] = await Promise.allSettled([
       forgetSession(), expired ? Promise.resolve() : revokeSession(token),
     ]);
     if (local.status === "rejected" && server.status === "rejected") {
       Alert.alert("Sign-out incomplete", "Reconnect and sign out again before sharing this device.");
     } else if (server.status === "rejected") {
-      Alert.alert("Signed out on this device", "Couldn't confirm sign-out with the server.");
+      Alert.alert("Signed out on this device", "Couldn't confirm sign-out with the server. If alerts continue, disable notifications in phone settings.");
     }
   }
 
@@ -90,6 +92,17 @@ function Schedule({ token, onSignOut }: { token: string | null; onSignOut: (expi
   const [saving, setSaving] = useState(false);
   const onExpired = () => onSignOut(true);
   const inbox = useInbox(token, tab === "Notifications", onExpired);
+  const [openInbox, setOpenInbox] = useState(false);
+  const push = usePush(token, inbox.refresh, () => setOpenInbox(true), onExpired);
+  useEffect(() => {
+    // Finish a pending claim or swap before replacing its board.
+    if (!openInbox || saving || inbox.saving) return;
+    setOpenInbox(false);
+    setTarget(undefined);
+    if (inbox.unreadOnly) inbox.filter(false);
+    else if (tab === "Notifications") void inbox.refresh();
+    setTab("Notifications");
+  }, [openInbox, saving, inbox, tab]);
   const date = selected ?? today;
   const start = startOfWeek(date);
   const week = useSchedule(token, start, onSignOut);
@@ -117,7 +130,7 @@ function Schedule({ token, onSignOut }: { token: string | null; onSignOut: (expi
         {tab === "Schedule" && schedule}
         {tab === "Overtime" && <Overtime {...boardProps} initialMonth={target?.tab === tab ? target.month : undefined} />}
         {tab === "Mutuals" && <Mutuals {...boardProps} review={target?.tab === tab ? target : undefined} />}
-        {tab === "Notifications" && <Notifications token={token} inbox={inbox} today={today}
+        {tab === "Notifications" && <Notifications token={token} inbox={inbox} push={push} today={today}
           onExpired={onExpired} navigate={navigate} />}
       </SafeAreaView>
       <View style={[s.nav, { borderColor: colors.line }]}>

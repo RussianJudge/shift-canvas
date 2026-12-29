@@ -40,6 +40,12 @@ computer to the same Wi-Fi network and scan the terminal QR code with the iPhone
 Camera or the Android Expo Go scanner. Keep the terminal open while testing.
 See [Expo's device guide](https://docs.expo.dev/get-started/start-developing/).
 
+If Schedule works but newer tabs report a missing API, an old preview URL may
+still be set in the terminal. Stop Expo with Ctrl+C and run `npm run start:live`
+from `mobile/` on macOS or Linux. This starts Expo Go against `getschwifty.app`
+even if the shell points at a preview. Sign in again after switching servers.
+All actions in this mode affect live data.
+
 Tap a day or an upcoming shift to see its details. The arrows move one week
 at a time. In Team, tap the team name below the tabs to switch rosters. The
 selection stays in memory across week changes. My schedule always shows your own
@@ -50,6 +56,33 @@ account's home team. The response includes `teams` (ID and name only), `teamId`,
 `homeTeamId` and `hasPersonal`. Pass `&team=<id>` from that list for another
 team's seven-day roster and rotation. Only the home response includes the
 linked employee's 21 personal days. Unavailable teams return 404.
+
+## Expo builds
+
+Run EAS commands from `mobile/`, not the website root. Check the linked account
+and project with `npx eas-cli@latest project:info` before starting a cloud build.
+The [build profiles](eas.json) use the same app identifier on both platforms.
+
+| Profile | Purpose |
+| --- | --- |
+| `simulator` | Standalone iOS Simulator app for a Mac; no Apple device signing. |
+| `preview` | Standalone internal distribution, including an installable Android APK. |
+| `development` | Native development client for use with `npx expo start --dev-client`. |
+| `production` | Signed store build for TestFlight or Google Play; increments the remote build number. |
+
+For example, `npx eas-cli@latest build -p ios --profile simulator` starts a
+[simulator build](https://docs.expo.dev/build-reference/simulators/).
+The production profile sets `EXPO_PUBLIC_API_URL` to `https://getschwifty.app`.
+Other profiles default to the same live service unless you set a different
+API origin in the corresponding [EAS environment](https://docs.expo.dev/eas/environment-variables/usage/).
+The simulator uses the preview environment. A preview build is **not** a test
+database. Use an isolated backend to try changes without affecting employees.
+
+[.easignore](../.easignore) limits uploads to the app and the shared helpers
+it imports. When adding assets, source directories or dependencies in `lib/`,
+check that they're included. Use `npx eas-cli@latest build:inspect -p ios -s archive
+-e production -o /tmp/schwifty-archive` with a new output directory to inspect
+the source locally without starting a cloud build.
 
 ## Overtime
 
@@ -78,8 +111,10 @@ As with overtime, use an isolated database to test changes.
 The bell shows the unread count. The All and Unread views each load up to
 100 recent notices. Tap a card to mark it read, use its link to open the
 related board, or tap the trash icon to clear it without changing the shift.
-The gear manages email subscriptions shared with the website, not device
-push notifications. The website also manages the delivery email address.
+The gear manages email subscriptions shared with the website and an independent
+**Push notifications** switch for this signed-in device. The website manages the
+delivery email address. Push requires a native build; the inbox and email
+preferences still work in Expo Go. See [push setup and tests](PUSH.md).
 
 `GET /api/mobile/notifications?view=all` also accepts `unread`, `count`, and
 `settings`. The same route accepts POST actions `read`, `readAll`, `dismiss`

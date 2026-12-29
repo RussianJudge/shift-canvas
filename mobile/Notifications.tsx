@@ -8,16 +8,18 @@ import { NotificationSettings } from "./NotificationSettings";
 import { inboxSections } from "./notification-view";
 import { useColors } from "./theme";
 import type { useInbox } from "./useInbox";
+import type { PushControls } from "./usePush";
 
 type Props = {
   token: string;
   today: string;
   inbox: ReturnType<typeof useInbox>;
+  push: PushControls;
   navigate: (destination: NotificationDestination) => void;
   onExpired: () => void;
 };
 
-export function Notifications({ token, today, inbox, onExpired, navigate }: Props) {
+export function Notifications({ token, today, inbox, push, onExpired, navigate }: Props) {
   const [settings, setSettings] = useState(false);
   const [, tick] = useState(0);
   const now = new Date().toISOString();
@@ -79,7 +81,7 @@ export function Notifications({ token, today, inbox, onExpired, navigate }: Prop
             </View>
           ) : undefined} />
       )}
-      {settings && <NotificationSettings token={token} onExpired={onExpired} onClose={() => setSettings(false)} />}
+      {settings && <NotificationSettings token={token} push={push} onExpired={onExpired} onClose={() => setSettings(false)} />}
     </View>
   );
 }

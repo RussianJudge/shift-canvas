@@ -41,3 +41,7 @@ test("mobile mutuals: self-service posting, offers, ownership, approvals and sch
 test("mobile notifications: scoped inbox, badges, lifecycle changes and email preferences", () => {
   assert.match(runFixture("mobile-notifications.cjs"), /mobile notifications passed/);
 });
+
+test("mobile push: session registration, private payloads, delivery tickets, retries and invalid tokens", () => {
+  assert.match(runFixture("mobile-push.cjs"), /mobile push passed/);
+});

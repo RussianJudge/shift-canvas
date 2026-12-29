@@ -1,0 +1,33 @@
+# EAS archives the Git root, not just mobile/. Only send native build inputs.
+/*
+!/mobile
+/mobile/*
+!/mobile/*.ts
+!/mobile/*.tsx
+!/mobile/app.json
+!/mobile/app.config.js
+!/mobile/eas.json
+!/mobile/metro.config.js
+!/mobile/tsconfig.json
+!/mobile/package.json
+!/mobile/package-lock.json
+!/mobile/assets
+/mobile/assets/*
+!/mobile/assets/icon.png
+
+# Shared TypeScript imports, including the development-only demo schedule.
+!/lib
+/lib/*
+!/lib/demo-data.ts
+!/lib/employee-names.ts
+!/lib/mobile-calendar.ts
+!/lib/mobile-mutuals.ts
+!/lib/mobile-notifications.ts
+!/lib/mobile-overtime.ts
+!/lib/mobile-schedule.ts
+!/lib/mutuals.ts
+!/lib/notifications.ts
+!/lib/personal-schedule.ts
+!/lib/scheduling.ts
+!/lib/temporary-loans.ts
+!/lib/types.ts

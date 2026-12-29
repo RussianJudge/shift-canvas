@@ -25,6 +25,10 @@ async function request(path: string, options: RequestInit, controller = new Abor
       ...options, signal: controller.signal, credentials: "omit", redirect: "error",
     });
     if (!response.headers.get("content-type")?.includes("application/json")) {
+      if (__DEV__ && response.status === 404) {
+        throw new ApiError("This server is missing the " + path.split("?")[0] +
+          " API. Start Expo Go with npm run start:live from the mobile folder.", 404);
+      }
       throw new ApiError("The Schwifty mobile service isn't available at this address.", 0);
     }
     const data = await response.json();
@@ -152,4 +156,21 @@ export async function changeNotification(token: string, change: NotificationChan
     body: JSON.stringify(change),
   });
   if (data?.ok !== true) throw new ApiError("Unable to save the change.", 0);
+}
+
+export async function loadPushRegistration(token: string): Promise<{ enabled: boolean; available: boolean }> {
+  const data = await request("push", { headers: { Authorization: "Bearer " + token } });
+  if (typeof data?.enabled !== "boolean" || typeof data.available !== "boolean") {
+    throw new ApiError("Unable to check device registration.", 0);
+  }
+  return data;
+}
+
+export async function setPushRegistration(token: string, deviceToken: string | null) {
+  const data = await request("push", {
+    method: deviceToken ? "POST" : "DELETE",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: deviceToken ? JSON.stringify({ token: deviceToken }) : undefined,
+  });
+  if (data?.enabled !== !!deviceToken) throw new ApiError("Unable to confirm device registration.", 0);
 }
