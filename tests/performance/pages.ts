@@ -81,6 +81,8 @@ async function main() {
       const params = JSON.parse(body);
       assert.match(params.p_email, /^(worker|leader|admin)@example\.invalid$/);
       const profile = tables.profiles.find(row => row.email === params.p_email);
+      const employee = tables.employees.find(row => row.id === profile?.employee_id);
+      const shift = tables.schedules.find(row => row.id === employee?.schedule_id);
       assert.deepEqual(params, {
         p_email: params.p_email, p_active_site_id: "site", p_active_business_area_id: "area",
       });
@@ -89,7 +91,8 @@ async function main() {
         return;
       }
       result = {
-        page: profile ? [{ ...profile, schedule_name: "601", company_name: "Company", site_name: "Site", business_area_name: "Area" }] : [],
+        page: profile ? [{ ...profile, schedule_id: shift?.id ?? null, schedule_name: shift?.name ?? null,
+          company_name: "Company", site_name: "Site", business_area_name: "Area" }] : [],
         range: profile ? "0-0/*" : "*/0",
       };
     } else {
@@ -200,7 +203,7 @@ async function main() {
           assert.ok(!body.includes("futureOvertimeClaims"));
           assert.match(body, /My claims/);
         }
-        assert.deepEqual(sessions, [rpc ? 1 : 6], name + " session reads");
+        assert.deepEqual(sessions, [1], name + " session reads");
         if (path.startsWith("/schedule?")) {
           assert.deepEqual(scheduleLoads, ["schedule." + (name === "personal" ? "mine" : name)]);
         }
@@ -257,7 +260,7 @@ async function main() {
     assert.match(profileHtml, /Send password link/);
     assert.doesNotMatch(profileHtml, /1, Fixture/);
     const leader = tables.profiles.find(p => p.role === "leader")!;
-    leader.employee_id = leader.schedule_id = null;
+    leader.employee_id = null;
     const unlinked = await realFetch(origin + "/profile", { headers: { cookie: fixtureCookie("leader") } });
     const unlinkedHtml = await unlinked.text();
     assert.match(unlinkedHtml, /No assigned shift/);

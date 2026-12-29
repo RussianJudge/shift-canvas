@@ -45,7 +45,6 @@ type AccountInviteRow = {
   company_id: string;
   site_id: string;
   business_area_id: string;
-  schedule_id: string | null;
   employee_id: string | null;
   expires_at: string;
   used_at: string | null;
@@ -56,7 +55,7 @@ type InviteEmployeeRow = {
   first_name: string | null;
   last_name: string | null;
   email: string | null;
-  schedule_id: string;
+  schedule_id: string | null;
   company_id: string;
   site_id: string;
   business_area_id: string;
@@ -123,7 +122,7 @@ async function findActiveInvite(rawToken: string) {
   const inviteResult = await supabase
     .from("account_invites")
     .select(
-      "id, email, first_name, last_name, display_name, role, company_id, site_id, business_area_id, schedule_id, employee_id, expires_at, used_at",
+      "id, email, first_name, last_name, display_name, role, company_id, site_id, business_area_id, employee_id, expires_at, used_at",
     )
     .eq("token_hash", tokenHash)
     .maybeSingle();
@@ -203,7 +202,6 @@ async function applyInviteToProfile({
       company_id: invite.company_id,
       site_id: invite.site_id,
       business_area_id: invite.business_area_id,
-      schedule_id: invite.schedule_id,
       employee_id: invite.employee_id,
     })
     .eq("id", user.id);
@@ -557,8 +555,7 @@ export async function createAccountInvite(input: {
   if (
     session.role === "leader" &&
     linkedEmployee &&
-    session.scheduleId &&
-    linkedEmployee.schedule_id !== session.scheduleId
+    (!session.scheduleId || linkedEmployee.schedule_id !== session.scheduleId)
   ) {
     return {
       ok: false,
@@ -600,7 +597,6 @@ export async function createAccountInvite(input: {
     company_id: scope.companyId,
     site_id: scope.siteId,
     business_area_id: scope.businessAreaId,
-    schedule_id: linkedEmployee?.schedule_id ?? null,
     employee_id: linkedEmployee?.id ?? null,
   });
 
@@ -750,8 +746,7 @@ export async function linkExistingAccountToEmployee(input: {
 
   if (
     session.role === "leader" &&
-    session.scheduleId &&
-    linkedEmployee.schedule_id !== session.scheduleId
+    (!session.scheduleId || linkedEmployee.schedule_id !== session.scheduleId)
   ) {
     return {
       ok: false,
@@ -795,7 +790,6 @@ export async function linkExistingAccountToEmployee(input: {
       company_id: linkedEmployee.company_id,
       site_id: linkedEmployee.site_id,
       business_area_id: linkedEmployee.business_area_id,
-      schedule_id: linkedEmployee.schedule_id,
       employee_id: linkedEmployee.id,
     })
     .eq("id", existingProfile.id);

@@ -264,7 +264,7 @@ type ManualOvertimePostingRow = {
  * loaders must page explicitly or late-month/late-roster cells can appear to
  * vanish after refresh even though the rows are saved in the database.
  */
-async function fetchAllRows<T>(query: PaginatedQuery<T>) {
+export async function fetchAllRows<T>(query: PaginatedQuery<T>) {
   const rows: T[] = [];
 
   for (let from = 0; ; from += SUPABASE_PAGE_SIZE) {
@@ -1289,7 +1289,7 @@ export async function getSchedulerSnapshot(month: string, session?: AppSession |
 
 type ScheduleReferenceSnapshotOptions = {
   requireCompleteSnapshot?: boolean;
-  mobileWeek?: { start: string; employeeId: string | null; scheduleId: string | null; teamId: string | null };
+  mobileWeek?: { start: string; employeeId: string | null; teamId: string | null };
   includeEmployeeCompetencies?: boolean;
   includeCompetencies?: boolean;
   includeTimeCodes?: boolean;
@@ -3160,9 +3160,8 @@ export async function getNotificationEmailSettings(session: AppSession) {
 /**
  * The leaders who can approve for each crew.
  *
- * Found through `profiles.employee_id` to `employees.schedule_id` rather than
- * `profiles.schedule_id`: the two drift, and only the employee record is kept
- * current by Personnel. Admins are excluded deliberately — they can approve
+ * Found through `profiles.employee_id` to `employees.schedule_id`.
+ * Admins are excluded deliberately — they can approve
  * either side, but telling every admin about every swap is noise.
  */
 export async function getLeaderEmployeeIdsForSchedules(

@@ -1,0 +1,104 @@
+"use server";
+
+import { createHash } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { getAppSession } from "@/lib/auth";
+import { fetchAllRows } from "@/lib/data";
+import { getSupabaseAdminClient } from "@/lib/supabase";
+import { buildHealthReport, type HealthAction, type HealthEmployee, type HealthProfile } from "@/lib/account-health";
+
+type NamedRow = { id: string; name: string };
+
+async function readHealth() {
+  const session = await getAppSession();
+  const db = getSupabaseAdminClient();
+  if (!db || session?.role !== "admin" || !session.companyId) return null;
+  const company = session.companyId;
+  const scope = "company_id,site_id,business_area_id";
+  const [employees, profiles, schedules, sites, areas] = await Promise.all([
+    fetchAllRows<HealthEmployee>(db.from("employees")
+      .select(`id,first_name,last_name,email,schedule_id,is_active,${scope}`)
+      .eq("company_id", company).order("id")),
+    fetchAllRows<HealthProfile>(db.from("profiles")
+      .select(`id,display_name,email,role,employee_id,updated_at,${scope}`)
+      .eq("company_id", company).order("id")),
+    fetchAllRows<NamedRow>(db.from("schedules").select("id,name").eq("company_id", company).order("id")),
+    fetchAllRows<NamedRow>(db.from("sites").select("id,name").eq("company_id", company).order("id")),
+    fetchAllRows<NamedRow>(db.from("business_areas").select("id,name,sites!site_id!inner(company_id)")
+      .eq("sites.company_id", company).order("id")),
+  ]);
+  if ([employees, profiles, schedules, sites, areas].some(result => result.error)) {
+    throw new Error("Incomplete account health report.");
+  }
+  // Require the acting admin to still exist in the report's company.
+  const actor = profiles.data.find(p => p.email === session.email);
+  if (actor?.role !== "admin") return null;
+  const report = buildHealthReport(session, {
+    employees: employees.data, profiles: profiles.data, schedules: schedules.data,
+    sites: sites.data, areas: areas.data,
+  });
+  const people = new Map(employees.data.map(e => [e.id, e]));
+  const logins = new Map(profiles.data.map(p => [p.id, p]));
+  const rows = report.rows.map(row => {
+    const revision = createHash("sha256").update(JSON.stringify([
+      actor.id, session.activeSiteId, session.activeBusinessAreaId,
+      row, row.employee && people.get(row.employee.id), row.accounts.map(p => logins.get(p.id)),
+    ])).digest("hex");
+    return { ...row, revision };
+  });
+  return { db, actor, people, logins, report: { ...report, rows } };
+}
+
+export async function loadAccountHealth() {
+  try {
+    const result = await readHealth();
+    return result ? { ok: true, report: result.report } as const :
+      { ok: false, message: "Account health requires an active administrator account." } as const;
+  } catch {
+    return { ok: false, message: "Could not load the full account report. Please retry." } as const;
+  }
+}
+
+export async function repairAccountHealth(input: {
+  revision: string;
+  profileId: string;
+  action: HealthAction;
+}) {
+  const stale = { ok: false, message: "The account or roster changed. Refresh the report and review it again." };
+  try {
+    const result = await readHealth();
+    if (!result) return { ok: false, message: "Only an administrator can repair accounts." };
+    const { report, db, actor, logins, people } = result;
+    const row = report.rows.find(r => r.revision === input.revision);
+    const selected = row?.accounts.find(a => a.id === input.profileId);
+    if (!row?.employee || !selected?.action || selected.action !== input.action) return stale;
+    const employee = people.get(row.employee.id);
+    const profile = logins.get(selected.id);
+    if (!employee || !profile) return stale;
+
+    // Verify the login receiving access, not just the editable Personnel email.
+    if (input.action === "link") {
+      const { data, error } = await db.auth.admin.getUserById(profile.id);
+      if (error || data.user?.id !== profile.id || !data.user.email_confirmed_at ||
+        data.user.email?.trim().toLowerCase() !== profile.email.trim().toLowerCase()) {
+        return { ok: false, message: "This login's email could not be verified. No account was linked." };
+      }
+    }
+    const { data, error } = await db.rpc("repair_account_health_v1", {
+      p_actor: actor.id, p_action: input.action, p_profile: profile.id,
+      p_employee: employee.id, p_home: employee.schedule_id, p_email: employee.email,
+      p_first: employee.first_name, p_last: employee.last_name,
+      p_area: employee.business_area_id, p_site: employee.site_id, p_company: employee.company_id,
+      p_versions: Object.fromEntries(row.accounts.map(p => [p.id, logins.get(p.id)?.updated_at])),
+    });
+    if (error) return { ok: false, message: error.code === "PGRST202"
+      ? "Account repairs require the Account Health database migration. The report is still available."
+      : "Could not complete the repair. Refresh and check the account before retrying." };
+    if (data !== true) return stale;
+    revalidatePath("/personnel");
+    const message = { link: "Account linked.", unlink: "Extra login detached." };
+    return { ok: true, message: message[input.action] };
+  } catch {
+    return { ok: false, message: "Unable to confirm the result. Refresh the report before retrying." };
+  }
+}

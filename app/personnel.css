@@ -11,6 +11,13 @@
 
 /* ---- Toolbar ------------------------------------------------ */
 
+.panel-heading.personnel-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
 .personnel-toolbar {
   display: flex;
   align-items: flex-end;
@@ -324,15 +331,134 @@
   color: var(--color-text);
 }
 
+/* ---- Account health ----------------------------------------- */
+
+.account-health {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  min-width: 0;
+  font-size: var(--control-font-sm);
+  color: var(--color-text-secondary);
+}
+
+.account-health > p {
+  margin: 0;
+}
+
+.account-health > [role="alert"] {
+  color: var(--color-conflict-text);
+}
+
+.account-health__filters {
+  display: grid;
+  grid-template-columns: minmax(0, 21rem) minmax(0, 16rem) 1fr;
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.account-health__filters .personnel-directory-heading__count {
+  text-align: right;
+  padding-bottom: var(--space-2);
+}
+
+.account-health__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+}
+
+.account-health__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, 1.35fr);
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-4);
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.account-health__row + .account-health__row,
+.account-health__login + .account-health__login {
+  border-top: 1px solid var(--color-border);
+}
+
+.account-health__login + .account-health__login {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+}
+
+.account-health__person,
+.account-health__finding {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.account-health__person strong {
+  font-size: var(--control-font-md);
+  color: var(--color-text);
+}
+
+.account-health__person small {
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+.account-health__badges,
+.account-health__login {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.account-health__badges {
+  margin-bottom: var(--space-1);
+}
+
+.account-health__login {
+  justify-content: space-between;
+}
+
+.account-health__login .account-health__person {
+  flex: 1 1 12rem;
+}
+
 /* ---- Responsive --------------------------------------------- */
 
 @media (max-width: 1180px) {
+  .account-health__row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+    align-items: start;
+  }
+
+  .account-health__finding {
+    grid-column: 1 / -1;
+  }
+
   .personnel-toolbar__filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 720px) {
+  .account-health__row,
+  .account-health__filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-health__filters .personnel-directory-heading__count {
+    padding: 0;
+    text-align: left;
+  }
+
   .personnel-toolbar,
   .personnel-toolbar__filters {
     grid-template-columns: minmax(0, 1fr);

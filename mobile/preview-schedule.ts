@@ -29,7 +29,7 @@ export function previewWeek(weekStart: string, teamId: string | null = null) {
   }).flat();
   return buildMobileSchedule(
     { ...demoSchedulerSnapshot, assignments, projectedAssignments: [], timeCodes: [off] },
-    { displayName: viewer.firstName + " " + viewer.lastName, employeeId: viewer.id, scheduleId: home.id, role: "worker" },
+    { displayName: viewer.firstName + " " + viewer.lastName, employeeId: viewer.id, role: "worker" },
     weekStart, {}, teamId,
   );
 }

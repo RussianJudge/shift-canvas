@@ -298,8 +298,8 @@ notifications. Show both sides clearly without bypassing approval.
 **A swap awaiting approval tells the leaders who can approve it.** When
 `acceptMutualApplication` moves a posting to `pending_leader_approval`, both
 crews' leaders are notified — leaders only, found through
-`profiles.employee_id` to `employees.schedule_id` rather than
-`profiles.schedule_id`, which drifts. Admins can approve either side but are
+`profiles.employee_id` to `employees.schedule_id`, the only home shift.
+Admins can approve either side but are
 not told, because every swap would reach them and bury the ones that are
 genuinely theirs.
 

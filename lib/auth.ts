@@ -5,7 +5,7 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { resolveSessionScheduleId } from "@/lib/session-schedule";
+import { readSessionProfile } from "@/lib/account-session";
 import { measureLoader } from "@/lib/server-performance";
 import { getSupabaseAdminClient } from "@/lib/supabase";
 import type { AppRole, AppSession } from "@/lib/types";
@@ -31,7 +31,7 @@ type SessionEnvelope = {
   payload: AppSession;
 };
 
-type ProfileSessionRow = {
+type WorkspaceSessionRow = {
   email: string;
   display_name: string;
   role: AppRole;
@@ -40,23 +40,10 @@ type ProfileSessionRow = {
   company_id: string;
   site_id: string;
   business_area_id: string;
-};
-
-type WorkspaceSessionRow = ProfileSessionRow & {
   schedule_name: string | null;
   company_name: string;
   site_name: string;
   business_area_name: string;
-};
-
-type NamedScopeRow = {
-  id: string;
-  name: string;
-};
-
-type ScheduleNameRow = {
-  id: string;
-  name: string;
 };
 
 /** Produces the signature used to detect tampering on the stored session cookie. */
@@ -151,8 +138,7 @@ async function readAppSession() {
   const useSessionRpc = process.env.SCHWIFTY_SESSION_RPC === "1";
 
   if (!supabase) {
-    if (useSessionRpc) throw new Error("Workspace session lookup is not configured.");
-    return cookieSession;
+    throw new Error("Workspace session lookup is not configured.");
   }
 
   // Rollback is explicit. An unavailable RPC is not a deleted account, and a
@@ -165,138 +151,37 @@ async function readAppSession() {
     }).maybeSingle<WorkspaceSessionRow>();
 
     if (error) throw new Error("Could not refresh the workspace session.");
-    return data ? refreshedSession(cookieSession, data) : null;
+    if (!data) return null;
+    return withViewingContext(cookieSession, {
+      email: data.email,
+      role: data.role,
+      displayName: data.display_name || data.email.split("@")[0] || cookieSession.displayName,
+      // Older RPC deployments can still return a profile-only shift until the migration runs.
+      scheduleId: data.employee_id ? data.schedule_id : null,
+      employeeId: data.employee_id,
+      scheduleName: data.employee_id ? data.schedule_name : null,
+      companyId: data.company_id,
+      siteId: data.site_id,
+      businessAreaId: data.business_area_id,
+      companyName: data.company_name,
+      siteName: data.site_name,
+      businessAreaName: data.business_area_name,
+    });
   }
 
-  /**
-   * Refreshes the effective app session from `public.profiles`.
-   *
-   * The signed cookie is still useful as a fast identity snapshot, but profile
-   * rows can change outside the app (for example, an admin updates a role or
-   * business area in Supabase). Re-hydrating here makes those changes take
-   * effect on the next request instead of leaving the browser trapped behind a
-   * stale cookie until the user manually signs out.
-   */
-  const profileResult = await supabase
-    .from("profiles")
-    .select("email, display_name, role, schedule_id, employee_id, company_id, site_id, business_area_id")
-    .eq("email", cookieSession.email)
-    .maybeSingle();
-
-  if (profileResult.error) {
-    return cookieSession;
-  }
-
-  const profile = profileResult.data as ProfileSessionRow | null;
-
-  if (!profile) {
+  const result = await readSessionProfile(supabase, "email", cookieSession.email, true);
+  if (!result.ok) {
+    if (result.reason === "auth-unavailable") throw new Error("Could not refresh the workspace session.");
     return null;
   }
-
-  let scheduleName = cookieSession.scheduleName ?? null;
-  let companyName = cookieSession.companyName;
-  let siteName = cookieSession.siteName;
-  let businessAreaName = cookieSession.businessAreaName;
-
-  const [employeeResult, scheduleResult, companyResult, siteResult, businessAreaResult] = await Promise.all([
-    profile.employee_id
-      ? supabase
-          .from("employees")
-          .select("schedule_id")
-          .eq("id", profile.employee_id)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-    profile.schedule_id
-      ? supabase
-          .from("schedules")
-          .select("id, name")
-          .eq("id", profile.schedule_id)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-    supabase
-      .from("companies")
-      .select("id, name")
-      .eq("id", profile.company_id)
-      .maybeSingle(),
-    supabase
-      .from("sites")
-      .select("id, name")
-      .eq("id", profile.site_id)
-      .maybeSingle(),
-    supabase
-      .from("business_areas")
-      .select("id, name")
-      .eq("id", profile.business_area_id)
-      .maybeSingle(),
-  ]);
-
-  const resolvedScheduleId = resolveSessionScheduleId({
-    employeeId: profile.employee_id,
-    scheduleId: profile.schedule_id,
-    employeeScheduleId:
-      (employeeResult.data as { schedule_id?: string | null } | null)?.schedule_id ?? null,
-  });
-
-  if (!scheduleResult.error) {
-    scheduleName = (scheduleResult.data as ScheduleNameRow | null)?.name ?? null;
-  }
-
-  // Only a profile whose copy has drifted pays for a second name lookup.
-  if (resolvedScheduleId !== profile.schedule_id) {
-    scheduleName = null;
-
-    if (resolvedScheduleId) {
-      const resolvedScheduleResult = await supabase
-        .from("schedules")
-        .select("name")
-        .eq("id", resolvedScheduleId)
-        .maybeSingle();
-
-      if (!resolvedScheduleResult.error) {
-        scheduleName = (resolvedScheduleResult.data as ScheduleNameRow | null)?.name ?? null;
-      }
-    }
-  }
-
-  if (!companyResult.error) {
-    companyName = (companyResult.data as NamedScopeRow | null)?.name ?? companyName;
-  }
-
-  if (!siteResult.error) {
-    siteName = (siteResult.data as NamedScopeRow | null)?.name ?? siteName;
-  }
-
-  if (!businessAreaResult.error) {
-    businessAreaName = (businessAreaResult.data as NamedScopeRow | null)?.name ?? businessAreaName;
-  }
-
-  return refreshedSession(cookieSession, {
-    ...profile,
-    schedule_id: resolvedScheduleId,
-    schedule_name: scheduleName,
-    company_name: companyName,
-    site_name: siteName,
-    business_area_name: businessAreaName,
-  });
+  return withViewingContext(cookieSession, result.session);
 }
 
-function refreshedSession(cookieSession: AppSession, profile: WorkspaceSessionRow): AppSession {
+function withViewingContext(cookieSession: AppSession, current: AppSession): AppSession {
   return {
-    ...cookieSession,
-    role: profile.role,
-    displayName: profile.display_name || profile.email.split("@")[0] || cookieSession.displayName,
-    scheduleId: profile.schedule_id,
-    employeeId: profile.employee_id,
-    scheduleName: profile.schedule_name,
-    companyId: profile.company_id,
-    siteId: profile.site_id,
-    businessAreaId: profile.business_area_id,
-    companyName: profile.company_name,
-    siteName: profile.site_name,
-    businessAreaName: profile.business_area_name,
-    activeSiteId: profile.role === "admin" ? cookieSession.activeSiteId ?? null : profile.site_id,
-    activeBusinessAreaId:
-      profile.role === "admin" ? cookieSession.activeBusinessAreaId ?? null : profile.business_area_id,
+    ...current,
+    activeSiteId: current.role === "admin" ? cookieSession.activeSiteId ?? null : current.siteId,
+    activeBusinessAreaId: current.role === "admin" ? cookieSession.activeBusinessAreaId ?? null : current.businessAreaId,
   };
 }
 

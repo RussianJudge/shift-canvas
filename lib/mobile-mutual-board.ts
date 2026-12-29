@@ -9,7 +9,7 @@ export function buildMobileMutuals(snapshot: MutualsSnapshot, session: AppSessio
   const names = new Map(snapshot.schedules.flatMap(team => team.employees.map(person => [
     person.id, [person.firstName, person.lastName].filter(Boolean).join(" ") || person.name,
   ] as const)));
-  const leaderTeam = session.scheduleId ?? home?.id;
+  const leaderTeam = home?.id;
   const today = siteToday(now);
   const board: MobileMutuals = {
     year: snapshot.month.slice(0, 4), today,

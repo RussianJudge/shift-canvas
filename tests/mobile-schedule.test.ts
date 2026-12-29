@@ -42,7 +42,7 @@ test("only real calendar Mondays can select a mobile window", () => {
 test("the roster wins over a stale profile and unassigned workers do not inherit another crew", () => {
   assert.equal(resolveMobileCrew(demo.schedules, viewer), home);
   assert.equal(resolveMobileCrew([away], viewer), undefined);
-  const unassigned = { ...viewer, employeeId: null, scheduleId: null };
+  const unassigned = { ...viewer, employeeId: null };
   const empty = buildMobileSchedule(demo, unassigned, start);
   assert.equal(empty.personal, null);
   assert.deepEqual(empty.roster, []);

@@ -17,10 +17,10 @@ tables.mutual_shift_postings[0].month_key = start.slice(0, 7);
 tables.mutual_shift_posting_dates[0].swap_date = start;
 tables.mutual_shift_application_dates[0].swap_date = year + "-04-10";
 tables.time_codes = [{ ...scope, id: "mutual", code: "M", label: "Mutual" }];
-tables.profiles.push({ ...tables.profiles[0], id: "other", employee_id: "emp41", schedule_id: "team1" });
-tables.profiles.push({ ...tables.profiles[0], id: "third", employee_id: "emp43", schedule_id: "team1" });
+tables.profiles.push({ ...tables.profiles[0], id: "other", employee_id: "emp41" });
+tables.profiles.push({ ...tables.profiles[0], id: "third", employee_id: "emp43" });
 tables.profiles[1].employee_id = "emp4";
-tables.profiles.push({ ...tables.profiles[1], id: "second", employee_id: "emp44", schedule_id: "team1" });
+tables.profiles.push({ ...tables.profiles[1], id: "second", employee_id: "emp44" });
 const invalidated = new Set();
 const writes = [];
 function stub(name, exports) {
@@ -121,6 +121,15 @@ async function run() {
   login.user_id = "leader";
   const pending = (await read()).swaps[0];
   assert.deepEqual(pending.approvals.map(side => side.canApprove), [true, false]);
+  // The same mobile session must follow Personnel without an account edit.
+  const leader = tables.employees.find(row => row.id === "emp4");
+  leader.schedule_id = "team1";
+  assert.deepEqual((await read()).swaps[0].approvals.map(side => side.canApprove), [false, true]);
+  await change(approve, 409);
+  leader.schedule_id = null;
+  assert.deepEqual((await read()).swaps, []);
+  await change({ ...approve, side: "applicant" }, 409);
+  leader.schedule_id = "team0";
   await change({ ...approve, side: "applicant" }, 409);
   await change({ action: "reject", id: "post" });
   assert.equal(writes[0].body.status, "rejected");

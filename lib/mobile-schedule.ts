@@ -4,12 +4,10 @@ import { shiftForDate } from "./scheduling";
 import { parseTemporaryLoanAssignmentNote } from "./temporary-loans";
 import type { AppSession, Schedule, SchedulerSnapshot, StoredAssignment } from "./types";
 
-type Viewer = Pick<AppSession, "employeeId" | "scheduleId" | "role">;
+type Viewer = Pick<AppSession, "employeeId" | "role">;
 
 export function resolveMobileCrew(schedules: Schedule[], viewer: Viewer) {
-  const home = schedules.find(schedule => viewer.employeeId
-    ? schedule.employees.some(employee => employee.id === viewer.employeeId)
-    : schedule.id === viewer.scheduleId);
+  const home = schedules.find(schedule => schedule.employees.some(employee => employee.id === viewer.employeeId));
   return home ?? (viewer.role !== "worker" ? schedules.find(schedule => schedule.isActive) : undefined);
 }
 

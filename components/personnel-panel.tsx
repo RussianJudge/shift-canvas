@@ -5,6 +5,7 @@ import { WorkspaceMilestone } from "@/components/workspace-performance";
 import type { ChangeEvent } from "react";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 
 import { getCompetencyRemovalImpacts, savePersonnel } from "@/app/actions";
 import { createAccountInvite, linkExistingAccountToEmployee, updateAccountRole } from "@/app/auth-actions";
@@ -12,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
 import { Select, TextInput } from "@/components/ui/field";
 import { Modal } from "@/components/ui/modal";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { formatEmployeeDisplayName, splitEmployeeDisplayName } from "@/lib/employee-names";
 import { mergeServerRows } from "@/lib/draft-sync";
 import { deriveInitials } from "@/lib/initials";
@@ -87,6 +89,9 @@ type PendingCompetencyRemoval = {
 };
 
 const PERSONNEL_AUTO_SAVE_DEBOUNCE_MS = 2500;
+const AccountHealth = dynamic(() => import("@/components/account-health"), {
+  loading: () => <p role="status">Loading account health...</p>,
+});
 
 /** Creates the unsaved row shown at the top of the table before add/save. */
 function createDraftEmployee() {
@@ -529,6 +534,7 @@ function EmployeeSettingsModal({
   inviteRole,
   canInviteElevatedRoles,
   account,
+  hasMultipleAccounts,
   canChangeAccountRole,
   isSelfAccount,
   inviteLink,
@@ -547,6 +553,7 @@ function EmployeeSettingsModal({
   inviteRole: AppRole;
   canInviteElevatedRoles: boolean;
   account: EmployeeAccount | null;
+  hasMultipleAccounts: boolean;
   canChangeAccountRole: boolean;
   isSelfAccount: boolean;
   inviteLink: string;
@@ -573,7 +580,7 @@ function EmployeeSettingsModal({
           <Button
             variant="secondary"
             onClick={onSendInvite}
-            disabled={isBusy || !employee.email.trim() || Boolean(emailIssue)}
+            disabled={isBusy || hasMultipleAccounts || !employee.email.trim() || Boolean(emailIssue)}
           >
             {isBusy ? "Working..." : inviteLink ? "Resend sign-up link" : "Send sign-up link"}
           </Button>
@@ -609,7 +616,13 @@ function EmployeeSettingsModal({
           </Select>
         </div>
 
-        {account ? (
+        {hasMultipleAccounts ? (
+          <p className="personnel-modal-status">
+            {canChangeAccountRole
+              ? "Multiple logins are linked. Review them in Account health before managing this account."
+              : "Multiple logins are linked. Ask an administrator to review this employee."}
+          </p>
+        ) : account ? (
           <div className="personnel-account-role">
             <Select
               label="Account role"
@@ -875,6 +888,8 @@ export function PersonnelPanel({
   const [baselineEmployees, setBaselineEmployees] = useState(initialEmployees);
   const [deletedEmployeeIds, setDeletedEmployeeIds] = useState<string[]>([]);
   const [statusMessage, setStatusMessage] = useState("");
+  const [view, setView] = useState<"directory" | "health">("directory");
+  const showHealth = viewer.role === "admin" && view === "health";
   const [search, setSearch] = useState("");
   const [selectedScheduleFilter, setSelectedScheduleFilter] = useState("all");
   const [selectedCompetencyFilter, setSelectedCompetencyFilter] = useState("all");
@@ -900,10 +915,9 @@ export function PersonnelPanel({
   const [isSaving, startSaveTransition] = useTransition();
   const [isLinkingExistingAccount, startLinkAccountTransition] = useTransition();
   const canInviteAdmin = viewer.role === "admin";
-  const accountByEmployeeId = useMemo(
-    () => new Map(accounts.map((account) => [account.employeeId, account])),
-    [accounts],
-  );
+  const settingsAccounts = settingsEmployeeId
+    ? accounts.filter(account => account.employeeId === settingsEmployeeId)
+    : [];
   const scheduleNameById = useMemo(
     () => Object.fromEntries(snapshot.schedules.map((schedule) => [schedule.id, schedule.name])),
     [snapshot.schedules],
@@ -1767,10 +1781,37 @@ export function PersonnelPanel({
     <>
     <section className="panel-frame">
       <WorkspaceMilestone count={visibleEmployees.length} />
-      <div className="panel-heading panel-heading--simple">
+      <div className="panel-heading personnel-heading">
         <h1 className="panel-title">Personnel</h1>
+        {viewer.role === "admin" ? (
+          <SegmentedControl<"directory" | "health">
+            label="Personnel view"
+            value={view}
+            options={[
+              { value: "directory", label: "Directory" },
+              { value: "health", label: "Account health" },
+            ]}
+            onChange={setView}
+          />
+        ) : null}
       </div>
 
+      {showHealth ? (
+        isSaving || hasChanges ? (
+          <p role="status">{isSaving ? "Saving personnel changes..." :
+            "Finish saving changes in the directory before reviewing accounts."}</p>
+        ) : (
+          <AccountHealth
+            key={JSON.stringify([viewer.email, viewer.companyId, viewer.activeSiteId, viewer.activeBusinessAreaId])}
+            onSettings={(employeeId) => {
+              setView("directory");
+              setSettingsInviteRole("worker");
+              setSettingsEmployeeId(employeeId);
+            }}
+          />
+        )
+      ) : (
+      <>
       <div className="personnel-toolbar">
         <div className="personnel-toolbar__filters">
           <TextInput
@@ -2078,6 +2119,8 @@ export function PersonnelPanel({
           </tbody>
         </table>
       </div>
+      </>
+      )}
     </section>
 
     {draftEmployee ? (
@@ -2107,10 +2150,11 @@ export function PersonnelPanel({
         emailIssue={getEmployeeFieldIssues(settingsEmployee).email}
         inviteRole={settingsInviteRole}
         canInviteElevatedRoles={canInviteAdmin}
-        account={accountByEmployeeId.get(settingsEmployee.id) ?? null}
+        account={settingsAccounts.length === 1 ? settingsAccounts[0] : null}
+        hasMultipleAccounts={settingsAccounts.length > 1}
         canChangeAccountRole={canInviteAdmin}
         isSelfAccount={
-          (accountByEmployeeId.get(settingsEmployee.id)?.email ?? "").toLowerCase() ===
+          (settingsAccounts[0]?.email ?? "").toLowerCase() ===
           viewer.email.toLowerCase()
         }
         onAccountRoleChange={(role) => handleAccountRoleChange(settingsEmployee.id, role)}

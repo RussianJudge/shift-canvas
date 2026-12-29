@@ -204,58 +204,9 @@ type MutualApplicationRecord = {
   business_area_id: string;
 };
 
-async function getEffectiveLeaderScheduleId(
-  session: AppSession,
-) {
-  if (session.scheduleId) {
-    return session.scheduleId;
-  }
-
-  const supabase = getSupabaseAdminClient();
-
-  if (!supabase) {
-    return null;
-  }
-
-  let employeeId = session.employeeId;
-
-  if (!employeeId) {
-    const profileResult = await supabase
-      .from("profiles")
-      .select("employee_id")
-      .eq("email", session.email)
-      .maybeSingle();
-
-    employeeId = (profileResult.data as { employee_id?: string | null } | null)?.employee_id ?? null;
-  }
-
-  if (!employeeId) {
-    return null;
-  }
-
-  const employeeResult = await supabase
-    .from("employees")
-    .select("schedule_id")
-    .eq("id", employeeId)
-    .maybeSingle();
-
-  return (employeeResult.data as { schedule_id?: string | null } | null)?.schedule_id ?? null;
-}
-
-async function canApproveMutualForSchedule(
-  session: AppSession,
-  scheduleId: string,
-) {
-  if (session.role === "admin") {
-    return true;
-  }
-
-  if (session.role !== "leader") {
-    return false;
-  }
-
-  const effectiveScheduleId = await getEffectiveLeaderScheduleId(session);
-  return effectiveScheduleId === scheduleId;
+function canApproveMutualForSchedule(session: AppSession, scheduleId: string) {
+  return session.role === "admin" ||
+    (session.role === "leader" && !!session.employeeId && session.scheduleId === scheduleId);
 }
 
 async function applyAcceptedMutualToSchedule({
@@ -1000,7 +951,7 @@ export async function approveMutualPostingForSession(session: AppSession | null,
   const sideScheduleId =
     input.side === "owner" ? posting.owner_schedule_id : application.applicant_schedule_id;
 
-  if (!(await canApproveMutualForSchedule(session, sideScheduleId))) {
+  if (!canApproveMutualForSchedule(session, sideScheduleId)) {
     return {
       ok: false,
       message: "You are not the leader for that shift.",
@@ -1162,8 +1113,8 @@ export async function rejectMutualPostingForSession(session: AppSession | null, 
   }
 
   const canReject =
-    (await canApproveMutualForSchedule(session, posting.owner_schedule_id)) ||
-    (await canApproveMutualForSchedule(session, application.applicant_schedule_id));
+    canApproveMutualForSchedule(session, posting.owner_schedule_id) ||
+    canApproveMutualForSchedule(session, application.applicant_schedule_id);
 
   if (!canReject) {
     return {

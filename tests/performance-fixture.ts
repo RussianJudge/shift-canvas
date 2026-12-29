@@ -37,7 +37,7 @@ export function makeFixtures(historyRows = 10500) {
     business_areas: [{ ...scope, id: "area", name: "Area" }],
     profiles: roles.map(role => ({
       ...scope, id: role, role, email: fixtureSession(role).email, display_name: "Fixture",
-      schedule_id: "team0", employee_id: "emp0",
+      employee_id: "emp0",
     })),
     employees: [
       ...employees,
@@ -122,7 +122,20 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
   const offset = Number(params.get("offset") ?? 0);
   const select = params.get("select") ?? "";
   let results: object[] = rows;
-  if (table === "employees" && select.includes("shift:schedules!schedule_id(")) {
+  if (table === "profiles" && select.includes("employee:employees!employee_id(")) {
+    results = rows.map(row => {
+      const employee = tables.employees.find(e => e.id === row.employee_id);
+      return {
+        ...row,
+        employee: employee ? {
+          ...employee, shift: tables.schedules.find(s => s.id === employee.schedule_id) ?? null,
+        } : null,
+        company: tables.companies.find(c => c.id === row.company_id),
+        site: tables.sites.find(s => s.id === row.site_id),
+        area: tables.business_areas.find(a => a.id === row.business_area_id),
+      };
+    });
+  } else if (table === "employees" && select.includes("shift:schedules!schedule_id(")) {
     results = rows.map(row => ({
       ...row, shift: tables.schedules.find(s => s.id === row.schedule_id && embedded("shift", s)) ?? null,
     }));

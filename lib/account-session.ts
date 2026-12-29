@@ -2,27 +2,7 @@ import "server-only";
 
 import { getSupabaseAdminClient, getSupabaseServerClient } from "@/lib/supabase";
 import type { AppSession } from "@/lib/types";
-
-type ProfileRow = {
-  email: string;
-  display_name: string;
-  role: "admin" | "leader" | "worker";
-  schedule_id: string | null;
-  employee_id: string | null;
-  company_id: string;
-  site_id: string;
-  business_area_id: string;
-};
-
-type ScheduleRow = {
-  id: string;
-  name: string;
-};
-
-type NamedScopeRow = {
-  id: string;
-  name: string;
-};
+import { resolveSessionSchedule, type SessionProfile } from "@/lib/session-schedule";
 
 export async function verifyPassword(email: string, password: string) {
   const client = getSupabaseServerClient();
@@ -50,98 +30,56 @@ export async function loadAccountSession(userId: string, { includeNames = true }
     };
   }
 
-  const profileResult = await supabase
+  return readSessionProfile(supabase, "id", userId, includeNames);
+}
+
+// Resolve the roster and its shift in the same request as the login. Left joins
+// keep standalone administrators and employees awaiting a shift signed in.
+export async function readSessionProfile(
+  supabase: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
+  column: "id" | "email",
+  value: string,
+  includeNames: boolean,
+) {
+  const names = includeNames
+    ? ",company:companies!company_id(name),site:sites!site_id(name,company_id),area:business_areas!business_area_id(name,site_id)"
+    : "";
+  const { data: profile, error } = await supabase
     .from("profiles")
-    .select("email, display_name, role, schedule_id, employee_id, company_id, site_id, business_area_id")
-    .eq("id", userId)
-    .maybeSingle();
+    .select(`
+      email,display_name,role,employee_id,company_id,site_id,business_area_id,
+      employee:employees!employee_id(
+        id,schedule_id,company_id,site_id,business_area_id,
+        shift:schedules!schedule_id(id,name,company_id,site_id,business_area_id)
+      )${names}
+    `)
+    .eq(column, value)
+    .maybeSingle<SessionProfile>();
 
-  if (profileResult.error) {
-    return {
-      ok: false as const,
-      reason: "auth-unavailable" as const,
-    };
+  if (error) return { ok: false, reason: "auth-unavailable" } as const;
+  const home = profile && resolveSessionSchedule(profile);
+  if (!profile || !home || !profile.company_id || !profile.site_id || !profile.business_area_id ||
+      !["admin", "leader", "worker"].includes(profile.role) ||
+      (includeNames && (!profile.company || profile.site?.company_id !== profile.company_id ||
+        profile.area?.site_id !== profile.site_id))) {
+    return { ok: false, reason: "profile-missing" } as const;
   }
 
-  const profile = profileResult.data as ProfileRow | null;
-
-  if (!profile || !profile.company_id || !profile.site_id || !profile.business_area_id ||
-      !["admin", "leader", "worker"].includes(profile.role)) {
-    return {
-      ok: false as const,
-      reason: "profile-missing" as const,
-    };
-  }
-
-  let scheduleName: string | null = null;
-  let companyName = profile.company_id;
-  let siteName = profile.site_id;
-  let businessAreaName = profile.business_area_id;
   const session: AppSession = {
     email: profile.email,
     role: profile.role,
     displayName: profile.display_name || profile.email.split("@")[0] || "User",
-    scheduleId: profile.schedule_id,
+    scheduleId: home.id,
     employeeId: profile.employee_id,
-    scheduleName,
+    scheduleName: includeNames ? home.name : null,
     companyId: profile.company_id,
     siteId: profile.site_id,
     businessAreaId: profile.business_area_id,
-    companyName,
-    siteName,
-    businessAreaName,
+    companyName: profile.company?.name ?? profile.company_id,
+    siteName: profile.site?.name ?? profile.site_id,
+    businessAreaName: profile.area?.name ?? profile.business_area_id,
     activeSiteId: profile.role === "admin" ? null : profile.site_id,
     activeBusinessAreaId: profile.role === "admin" ? null : profile.business_area_id,
   };
-
-  // The mobile roster supplies its own team name and needs no workspace chrome.
-  if (!includeNames) return { ok: true, session } as const;
-
-  const [scheduleResult, companyResult, siteResult, businessAreaResult] = await Promise.all([
-    profile.schedule_id
-      ? supabase
-          .from("schedules")
-          .select("id, name")
-          .eq("id", profile.schedule_id)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-    supabase
-      .from("companies")
-      .select("id, name")
-      .eq("id", profile.company_id)
-      .maybeSingle(),
-    supabase
-      .from("sites")
-      .select("id, name")
-      .eq("id", profile.site_id)
-      .maybeSingle(),
-    supabase
-      .from("business_areas")
-      .select("id, name")
-      .eq("id", profile.business_area_id)
-      .maybeSingle(),
-  ]);
-
-  if (!scheduleResult.error) {
-    scheduleName = (scheduleResult.data as ScheduleRow | null)?.name ?? null;
-  }
-
-  if (!companyResult.error) {
-    companyName = (companyResult.data as NamedScopeRow | null)?.name ?? companyName;
-  }
-
-  if (!siteResult.error) {
-    siteName = (siteResult.data as NamedScopeRow | null)?.name ?? siteName;
-  }
-
-  if (!businessAreaResult.error) {
-    businessAreaName = (businessAreaResult.data as NamedScopeRow | null)?.name ?? businessAreaName;
-  }
-
-  session.scheduleName = scheduleName;
-  session.companyName = companyName;
-  session.siteName = siteName;
-  session.businessAreaName = businessAreaName;
-
   return { ok: true, session } as const;
 }

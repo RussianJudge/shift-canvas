@@ -19,7 +19,7 @@ export async function GET(request: Request) {
     }
 
     const snapshot = await getScheduleReferenceSnapshot(start.slice(0, 7), session, {
-      mobileWeek: { start, employeeId: session.employeeId, scheduleId: session.scheduleId, teamId },
+      mobileWeek: { start, employeeId: session.employeeId, teamId },
       includeEmployeeCompetencies: false,
       includeAssignments: true, includeSubScheduleAssignments: true,
       includeProjectedAssignments: true, includeAwayAssignments: true,
