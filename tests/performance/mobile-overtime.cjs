@@ -97,8 +97,8 @@ async function run() {
   assert.match((await board()).available[0].blockedReason, /mutual/);
   await change(confirmed, 409);
   tables.schedule_assignments = [];
-  login.user_id = "leader";
-  tables.profiles[1].employee_id = null;
+  login.user_id = "admin";
+  tables.profiles[2].employee_id = null;
   assert.equal((await board()).linked, false);
   await change(confirmed, 409);
   login.user_id = "worker";

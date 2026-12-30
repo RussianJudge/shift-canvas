@@ -131,7 +131,7 @@ export function AccountInviteEmail({
               }}
             >
               <p style={{ margin: "0 0 18px", fontSize: 15, lineHeight: 1.65, color: "#6a4334" }}>
-                Use the button below to open the account creation screen with your email already filled in.
+                Use this private link to verify your email and set up your account. Do not forward it.
               </p>
 
               <a
@@ -148,7 +148,7 @@ export function AccountInviteEmail({
                   boxShadow: "0 10px 24px rgba(201, 89, 20, 0.28)",
                 }}
               >
-                Create account
+                Verify email and create account
               </a>
             </div>
 

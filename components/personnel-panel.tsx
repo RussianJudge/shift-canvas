@@ -648,7 +648,7 @@ function EmployeeSettingsModal({
 
         {inviteLink ? (
           <TextInput
-            label="Sign-up link"
+            label="Request verification email link"
             readOnly
             value={inviteLink}
             onFocus={(event) => event.currentTarget.select()}
@@ -716,7 +716,7 @@ function AddEmployeeModal({
         onClose={onClose}
         eyebrow="Personnel"
         title={`${getEditableEmployeeDisplayName(employee)} added`}
-        description={`An account invite was sent to ${employee.email}. You can also send this sign-up link manually.`}
+        description={`Invitation created for ${employee.email}. The employee must use their email to finish setup. This link lets them request another verification email.`}
         footer={
           <>
             <Button variant="secondary" onClick={onCopyLink}>
@@ -729,7 +729,7 @@ function AddEmployeeModal({
         }
       >
         <TextInput
-          label="Sign-up link"
+          label="Request verification email link"
           readOnly
           value={inviteLink}
           onFocus={(event) => event.currentTarget.select()}
@@ -1444,7 +1444,7 @@ export function PersonnelPanel({
        * new employee.
        */
       setAddInviteLink("inviteUrl" in inviteResult && inviteResult.inviteUrl ? inviteResult.inviteUrl : "");
-      setStatusMessage("Employee added and account invite sent.");
+      setStatusMessage("Employee added. " + inviteResult.message);
     });
   }
 

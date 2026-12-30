@@ -9,7 +9,7 @@ export async function verifyPassword(email: string, password: string) {
   if (!client) return { ok: false, reason: "auth-unavailable" } as const;
 
   const { data, error } = await client.auth.signInWithPassword({ email, password });
-  if (error || !data.user || !data.session) {
+  if (error || !data.user?.email_confirmed_at || !data.session) {
     return {
       ok: false,
       reason: error?.status === 429 ? "rate-limited" :
@@ -49,7 +49,7 @@ export async function readSessionProfile(
     .select(`
       email,display_name,role,employee_id,company_id,site_id,business_area_id,
       employee:employees!employee_id(
-        id,schedule_id,company_id,site_id,business_area_id,
+        id,is_active,schedule_id,company_id,site_id,business_area_id,
         shift:schedules!schedule_id(id,name,company_id,site_id,business_area_id)
       )${names}
     `)

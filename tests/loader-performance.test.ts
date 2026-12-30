@@ -22,6 +22,10 @@ test("workspace loader read budgets and scoped data", () => {
   console.log(output.trim());
 });
 
+test("invitation-only signup: email proof, resend, reservation and role boundaries", () => {
+  assert.match(runFixture("invitation-only.cjs"), /invitation checks passed/);
+});
+
 test("overtime claim, release, cancellation, notifications and stale claim cleanup", () => {
   assert.match(runFixture("overtime-actions.cjs"), /overtime actions passed/);
 });

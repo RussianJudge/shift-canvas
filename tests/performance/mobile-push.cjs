@@ -73,6 +73,8 @@ async function run() {
   tables.mobile_push_devices.push({ id: "device", employee_id: "emp0", session_hash: session.tokenHash });
   assert.deepEqual(await (await GET(request("GET"))).json(), { enabled: true, available: true });
   tables.profiles[0].employee_id = null;
+  assert.equal((await POST(request("POST", { token: pushToken }))).status, 401);
+  tables.profiles[0].role = "admin";
   assert.equal((await POST(request("POST", { token: pushToken }))).status, 403);
   assert.equal((await DELETE(request("DELETE"))).status, 200);
   assert.equal(deleted, "eq." + session.tokenHash);

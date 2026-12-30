@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useFormStatus } from "react-dom";
 
-import { requestPasswordReset, signIn, signUp } from "@/app/auth-actions";
+import { requestInviteVerification, requestPasswordReset, signIn, signUp } from "@/app/auth-actions";
 import { BrandLockup } from "@/components/brand-lockup";
 
 type AuthMode = "sign-in" | "create" | "reset";
@@ -32,7 +32,7 @@ function getErrorMessage(error: string | undefined) {
   }
 
   if (error === "profile-missing") {
-    return "Your login works, but your workspace profile is missing. Ask an admin to finish setting up your access.";
+    return "Your login works, but workspace access is not active. Ask an admin to review your account.";
   }
 
   if (error === "password-mismatch") {
@@ -56,8 +56,12 @@ function getErrorMessage(error: string | undefined) {
   }
 
   if (error === "invite-invalid") {
-    return "That sign-up invite is not valid anymore. Ask an admin for a new link.";
+    return "That invitation is no longer valid. Use the latest email or ask an admin for a new invitation.";
   }
+
+  if (error === "invite-required") return "Schwifty is invitation only. Ask your leader or admin for an invitation.";
+  if (error === "invite-limited") return "Check your inbox or wait a minute before trying again. If needed, ask for a new invitation.";
+  if (error === "invite-send-failed") return "Email delivery failed. Please try again in a minute or contact your admin.";
 
   if (error === "invite-expired") {
     return "That sign-up invite has expired. Ask an admin for a new link.";
@@ -79,8 +83,8 @@ function getErrorMessage(error: string | undefined) {
 }
 
 function getNoticeMessage(notice: string | undefined) {
-  if (notice === "account-created-confirm-email") {
-    return "Your account was created. Confirm your email first, then sign in.";
+  if (notice === "invite-sent") {
+    return "Check the invited email address for your private account setup link.";
   }
 
   if (notice === "account-created-sign-in-failed") {
@@ -101,15 +105,17 @@ function getNoticeMessage(notice: string | undefined) {
 function AuthSubmitButton({
   isCreateMode,
   isResetMode,
+  isVerifyMode,
 }: {
   isCreateMode: boolean;
   isResetMode: boolean;
+  isVerifyMode: boolean;
 }) {
   const { pending } = useFormStatus();
 
   return (
     <button type="submit" className="primary-button auth-submit" disabled={pending}>
-      {pending
+      {isVerifyMode ? (pending ? "Sending..." : "Send verification email") : pending
         ? isCreateMode
           ? "Creating account..."
           : isResetMode
@@ -129,21 +135,24 @@ export function SignInPanel({
   notice,
   initialEmail,
   inviteToken,
+  verification,
   initialMode = "sign-in",
 }: {
   error?: string;
   notice?: string;
   initialEmail?: string;
   inviteToken?: string;
+  verification?: string;
   initialMode?: AuthMode;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const errorMessage = getErrorMessage(error);
   const noticeMessage = getNoticeMessage(notice);
-  const isCreateMode = mode === "create";
+  const isCreateMode = mode === "create" && !!inviteToken && !!verification;
+  const isVerifyMode = mode === "create" && !!inviteToken && !verification;
   const isResetMode = mode === "reset";
-  const formAction = isCreateMode ? signUp : isResetMode ? requestPasswordReset : signIn;
+  const formAction = isVerifyMode ? requestInviteVerification : isCreateMode ? signUp : isResetMode ? requestPasswordReset : signIn;
 
   return (
     <section className="auth-shell">
@@ -151,19 +160,22 @@ export function SignInPanel({
         <div className="auth-panel__copy">
           <BrandLockup size="compact" />
           <h1 className="auth-title">
-            {isCreateMode ? "Create Account" : isResetMode ? "Reset Password" : "Sign In"}
+            {isVerifyMode ? "Verify Email" : isCreateMode ? "Create Account" : isResetMode ? "Reset Password" : "Sign In"}
           </h1>
           <p className="auth-subtitle">
-            {isCreateMode
-              ? "Create your Supabase account, then an admin can confirm your workspace access."
+            {isVerifyMode
+              ? "Use the link in your invitation email to finish setup, or request a new email below."
+              : isCreateMode
+              ? "Set your password to accept your invitation to Schwifty."
               : isResetMode
                 ? "Enter your email and we will send a secure password reset link."
-                : "Use your Supabase account to enter the workspace."}
+                : "Sign in with your Schwifty account. New here? Ask your leader or admin for an invitation."}
           </p>
         </div>
 
         <form action={formAction} className="auth-form">
-          {isCreateMode && inviteToken ? <input type="hidden" name="inviteToken" value={inviteToken} /> : null}
+          {inviteToken ? <input type="hidden" name="inviteToken" value={inviteToken} /> : null}
+          {isCreateMode ? <input type="hidden" name="verification" value={verification} /> : null}
 
           {isCreateMode ? (
             <div className="auth-name-grid">
@@ -191,7 +203,7 @@ export function SignInPanel({
             </div>
           ) : null}
 
-          <label className="field">
+          {!isVerifyMode ? <label className="field">
             <span>Email</span>
             <input
               type="email"
@@ -199,11 +211,12 @@ export function SignInPanel({
               placeholder="you@company.com"
               autoComplete="email"
               defaultValue={initialEmail ?? ""}
+              readOnly={isCreateMode}
               required
             />
-          </label>
+          </label> : null}
 
-          {!isResetMode ? (
+          {!isResetMode && !isVerifyMode ? (
             <label className="field">
               <span>Password</span>
               <input
@@ -232,13 +245,13 @@ export function SignInPanel({
           {errorMessage ? <p className="auth-error">{errorMessage}</p> : null}
           {!errorMessage && noticeMessage ? <p className="auth-notice">{noticeMessage}</p> : null}
 
-          <AuthSubmitButton isCreateMode={isCreateMode} isResetMode={isResetMode} />
+          <AuthSubmitButton isCreateMode={isCreateMode} isResetMode={isResetMode} isVerifyMode={isVerifyMode} />
         </form>
 
-        {isCreateMode || isResetMode ? (
+        {isCreateMode || isVerifyMode || isResetMode ? (
           <div className="auth-mode-switch">
-            <span>{isCreateMode ? "Already have an account?" : "Remember your password?"}</span>
-            {isCreateMode ? (
+            <span>{isResetMode ? "Remember your password?" : "Already have an account?"}</span>
+            {!isResetMode ? (
               <Link href="/sign-in" className="ghost-button">
                 Sign in
               </Link>
@@ -263,9 +276,6 @@ export function SignInPanel({
           </div>
         ) : (
           <div className="auth-mode-actions">
-            <Link href="/sign-up" className="ghost-button auth-mode-switch__full-button">
-              Create account
-            </Link>
             <button
               type="button"
               className="ghost-button auth-mode-switch__full-button"

@@ -32,7 +32,7 @@ function Confirmation({ pending, busy, onClose, onConfirm }: {
   const remaining = accounts.filter(a => a.id !== login.id).map(a => a.email).join(", ");
   const messages = {
     link: `Confirm that ${login.email} belongs to ${employee.name}. This login will gain access to their employee records and personal schedule. The ${ROLE_LABELS[login.role]} role will not change.`,
-    unlink: `Remove ${login.email} from ${employee.name}? This ends its mobile sessions but does not delete the login or disable workspace access. Still linked: ${remaining}.`,
+    unlink: `Remove ${login.email} from ${employee.name}? This ends mobile sessions and blocks workspace access until the login is linked again. The account is not deleted. Still linked: ${remaining}.`,
   };
   return (
     <Modal open size="sm" eyebrow="Account health" title={actionLabels[login.action] + "?"}

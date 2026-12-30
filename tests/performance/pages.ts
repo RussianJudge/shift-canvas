@@ -261,6 +261,9 @@ async function main() {
     assert.doesNotMatch(profileHtml, /1, Fixture/);
     const leader = tables.profiles.find(p => p.role === "leader")!;
     leader.employee_id = null;
+    const denied = await realFetch(origin + "/profile", { headers: { cookie: fixtureCookie("leader") } });
+    assert.match(await denied.text(), /sign-in|Sign In/);
+    leader.employee_id = "unassigned";
     const unlinked = await realFetch(origin + "/profile", { headers: { cookie: fixtureCookie("leader") } });
     const unlinkedHtml = await unlinked.text();
     assert.match(unlinkedHtml, /No assigned shift/);

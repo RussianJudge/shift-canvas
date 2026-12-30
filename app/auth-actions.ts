@@ -1,6 +1,7 @@
 "use server";
 
-import { createHash, randomBytes } from "crypto";
+import { randomUUID } from "node:crypto";
+import { findActiveInvite, invitationToken, inviteHash, invitePath, validToken } from "@/lib/account-invites";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { cookies, headers } from "next/headers";
@@ -35,23 +36,9 @@ type AuthenticatedUser = {
   email?: string | null;
 };
 
-type AccountInviteRow = {
-  id: string;
-  email: string;
-  first_name: string;
-  last_name: string;
-  display_name: string;
-  role: AppRole;
-  company_id: string;
-  site_id: string;
-  business_area_id: string;
-  employee_id: string | null;
-  expires_at: string;
-  used_at: string | null;
-};
-
 type InviteEmployeeRow = {
   id: string;
+  is_active: boolean;
   first_name: string | null;
   last_name: string | null;
   email: string | null;
@@ -65,11 +52,11 @@ type ExistingProfileRow = {
   id: string;
   display_name: string | null;
   employee_id: string | null;
+  role: AppRole;
+  company_id: string;
+  site_id: string;
+  business_area_id: string;
 };
-
-function hashInviteToken(token: string) {
-  return createHash("sha256").update(token).digest("hex");
-}
 
 function isValidEmail(value: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
@@ -106,132 +93,6 @@ async function getAuthRedirectOrigin() {
   }
 
   return "http://localhost:3000";
-}
-
-async function findActiveInvite(rawToken: string) {
-  const supabase = getSupabaseAdminClient();
-
-  if (!supabase) {
-    return {
-      invite: null,
-      error: "auth-unavailable" as const,
-    };
-  }
-
-  const tokenHash = hashInviteToken(rawToken);
-  const inviteResult = await supabase
-    .from("account_invites")
-    .select(
-      "id, email, first_name, last_name, display_name, role, company_id, site_id, business_area_id, employee_id, expires_at, used_at",
-    )
-    .eq("token_hash", tokenHash)
-    .maybeSingle();
-
-  if (inviteResult.error) {
-    return {
-      invite: null,
-      error: "auth-unavailable" as const,
-    };
-  }
-
-  const invite = inviteResult.data as AccountInviteRow | null;
-
-  if (!invite) {
-    return {
-      invite: null,
-      error: "invite-invalid" as const,
-    };
-  }
-
-  if (invite.used_at) {
-    return {
-      invite: null,
-      error: "invite-used" as const,
-    };
-  }
-
-  if (new Date(invite.expires_at).getTime() <= Date.now()) {
-    return {
-      invite: null,
-      error: "invite-expired" as const,
-    };
-  }
-
-  return {
-    invite,
-    error: null,
-  };
-}
-
-async function applyInviteToProfile({
-  user,
-  invite,
-  firstName,
-  lastName,
-}: {
-  user: AuthenticatedUser;
-  invite: AccountInviteRow;
-  firstName: string;
-  lastName: string;
-}) {
-  const supabase = getSupabaseAdminClient();
-
-  if (!supabase) {
-    return {
-      ok: false as const,
-      error: "auth-unavailable" as const,
-    };
-  }
-
-  const displayName =
-    `${firstName} ${lastName}`.trim() ||
-    invite.display_name ||
-    formatEmployeeDisplayName({
-      firstName: invite.first_name,
-      lastName: invite.last_name,
-    }) ||
-    user.email?.split("@")[0] ||
-    "User";
-
-  const profileUpdate = await supabase
-    .from("profiles")
-    .update({
-      email: user.email?.trim().toLowerCase() ?? invite.email,
-      display_name: displayName,
-      role: invite.role,
-      company_id: invite.company_id,
-      site_id: invite.site_id,
-      business_area_id: invite.business_area_id,
-      employee_id: invite.employee_id,
-    })
-    .eq("id", user.id);
-
-  if (profileUpdate.error) {
-    return {
-      ok: false as const,
-      error: "profile-update-failed" as const,
-    };
-  }
-
-  const markInviteUsed = await supabase
-    .from("account_invites")
-    .update({
-      used_at: new Date().toISOString(),
-      used_by_user_id: user.id,
-    })
-    .eq("id", invite.id)
-    .is("used_at", null);
-
-  if (markInviteUsed.error) {
-    return {
-      ok: false as const,
-      error: "invite-update-failed" as const,
-    };
-  }
-
-  return {
-    ok: true as const,
-  };
 }
 
 /**
@@ -285,129 +146,88 @@ export async function signIn(formData: FormData) {
   redirect(getSessionHomePath());
 }
 
-/**
- * Creates a Supabase Auth account from the sign-in screen.
- *
- * Supabase owns the password storage and hashing. The database trigger on
- * `auth.users` creates the matching `profiles` row, which keeps the app's role
- * and scope setup in one database-side place instead of duplicating it here.
- */
+/** A copied link only allows another verification email to the invited address. */
+export async function requestInviteVerification(formData: FormData) {
+  const token = formData.get("inviteToken");
+  if (!validToken(token)) redirect("/sign-in?error=invite-invalid");
+  const result = await findActiveInvite(token);
+  if (!result.invite) redirect("/sign-in?error=" + result.error);
+  const invite = result.invite;
+  const db = getSupabaseAdminClient();
+  if (!db) redirect("/sign-in?error=auth-unavailable");
+
+  const now = Date.now();
+  if (invite.verification_sends >= 5 || (invite.verification_sent_at &&
+    Date.parse(invite.verification_sent_at) > now - 60_000)) {
+    redirect(invitePath(token, undefined, "invite-limited"));
+  }
+  const verification = invitationToken();
+  const { data, error } = await db.from("account_invites").update({
+    verification_hash: inviteHash(verification),
+    verification_sends: invite.verification_sends + 1,
+    verification_sent_at: new Date(now).toISOString(),
+    signup_user_id: null,
+  }).eq("id", invite.id).eq("verification_sends", invite.verification_sends)
+    .is("used_at", null).gt("expires_at", new Date(now).toISOString()).select("id").maybeSingle();
+  if (error || !data) redirect("/sign-in?error=invite-invalid");
+  try {
+    await sendAccountInviteEmail({
+      to: invite.email, firstName: invite.first_name, lastName: invite.last_name,
+      role: invite.role, inviteToken: token, verification,
+    });
+  } catch {
+    redirect(invitePath(token, undefined, "invite-send-failed"));
+  }
+  redirect("/sign-in?notice=invite-sent");
+}
+
 export async function signUp(formData: FormData) {
+  const token = formData.get("inviteToken");
+  const verification = formData.get("verification");
+  if (!validToken(token) || !validToken(verification)) redirect("/sign-in?error=invite-invalid");
+  const result = await findActiveInvite(token, verification);
+  if (!result.invite) redirect("/sign-in?error=" + result.error);
+  const invite = result.invite;
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");
-  const confirmPassword = String(formData.get("confirmPassword") ?? "");
   const firstName = String(formData.get("firstName") ?? "").trim();
   const lastName = String(formData.get("lastName") ?? "").trim();
-  const inviteToken = String(formData.get("inviteToken") ?? "").trim();
+  if (!email || email !== invite.email.trim().toLowerCase()) redirect("/sign-in?error=invite-email-mismatch");
+  if (!firstName || !lastName) redirect(invitePath(token, verification, "missing-name"));
+  if (!password) redirect(invitePath(token, verification, "missing-password"));
+  if (password !== formData.get("confirmPassword")) redirect(invitePath(token, verification, "password-mismatch"));
 
-  if (!email) {
-    redirect("/sign-in?mode=create&error=missing-email");
-  }
+  const db = getSupabaseAdminClient();
+  if (!db) redirect("/sign-in?error=auth-unavailable");
 
-  if (!firstName || !lastName) {
-    redirect("/sign-in?mode=create&error=missing-name");
-  }
+  // Only the backend can reserve an Auth ID. The insert trigger consumes that
+  // exact reservation and creates the profile in the same transaction as Auth.
+  const userId = randomUUID();
+  const { data: reserved, error: reservationError } = await db.from("account_invites")
+    .update({ signup_user_id: userId }).eq("id", invite.id)
+    .eq("email", invite.email).eq("token_hash", inviteHash(token))
+    .eq("verification_hash", inviteHash(verification)).is("used_at", null)
+    .gt("expires_at", new Date().toISOString()).select("id").maybeSingle();
+  if (reservationError || !reserved) redirect("/sign-in?error=invite-invalid");
 
-  if (!password) {
-    redirect("/sign-in?mode=create&error=missing-password");
-  }
-
-  if (password !== confirmPassword) {
-    redirect("/sign-in?mode=create&error=password-mismatch");
-  }
-
-  const authClient = getSupabaseServerClient();
-
-  if (!authClient) {
-    redirect("/sign-in?mode=create&error=auth-unavailable");
-  }
-
-  const inviteLookup = inviteToken ? await findActiveInvite(inviteToken) : { invite: null, error: null };
-
-  if (inviteLookup.error) {
-    redirect(`/sign-up?error=${inviteLookup.error}&email=${encodeURIComponent(email)}`);
-  }
-
-  const invite = inviteLookup.invite;
-
-  if (invite && invite.email.trim().toLowerCase() !== email) {
-    redirect(`/sign-up?error=invite-email-mismatch&email=${encodeURIComponent(invite.email)}`);
-  }
-
-  const { data, error } = await authClient.auth.signUp({
-    email,
-    password,
-    options: {
-      data: {
-        first_name: firstName,
-        last_name: lastName,
-        display_name: `${firstName} ${lastName}`,
-        role: invite?.role ?? "worker",
-      },
-    },
+  const { data, error } = await db.auth.admin.createUser({
+    id: userId, email, password, email_confirm: true,
+    user_metadata: { first_name: firstName, last_name: lastName, display_name: firstName + " " + lastName },
   });
-
-  if (error) {
-    const message = error.message.toLowerCase();
-
-    if (message.includes("already") || message.includes("registered")) {
-      redirect("/sign-in?mode=create&error=account-exists");
+  if (error || data.user?.id !== userId) {
+    if (error?.code === "email_exists" || error?.code === "user_already_exists") {
+      redirect("/sign-in?error=account-exists");
     }
-
-    if (message.includes("password")) {
-      redirect("/sign-in?mode=create&error=weak-password");
+    if (error?.code === "weak_password" || error?.message.toLowerCase().includes("password")) {
+      redirect(invitePath(token, verification, "weak-password"));
     }
-
-    redirect("/sign-in?mode=create&error=signup-failed");
+    redirect(invitePath(token, verification, "signup-failed"));
   }
 
-  const createdUser = data.user;
-
-  if (!createdUser) {
-    redirect("/sign-in?notice=account-created-sign-in-failed");
-  }
-
-  if (invite) {
-    const inviteApplyResult = await applyInviteToProfile({
-      user: {
-        id: createdUser.id,
-        email: createdUser.email,
-      },
-      invite,
-      firstName,
-      lastName,
-    });
-
-    if (!inviteApplyResult.ok) {
-      redirect("/sign-in?notice=account-created-pending-access");
-    }
-  }
-
-  const signInResult = await authClient.auth.signInWithPassword({
-    email,
-    password,
-  });
-
-  if (signInResult.error || !signInResult.data.user) {
-    const message = signInResult.error?.message.toLowerCase() ?? "";
-
-    if (message.includes("confirm") || message.includes("verified") || message.includes("email")) {
-      redirect("/sign-in?notice=account-created-confirm-email");
-    }
-
-    redirect("/sign-in?notice=account-created-sign-in-failed");
-  }
-
-  const sessionResult = await establishAppSessionForUser(signInResult.data.user);
-
-  if (!sessionResult.ok) {
-    redirect(
-      sessionResult.reason === "profile-missing"
-        ? "/sign-in?notice=account-created-pending-access"
-        : "/sign-in?notice=account-created-sign-in-failed",
-    );
-  }
-
+  const auth = await verifyPassword(email, password);
+  if (!auth.ok || auth.user.id !== userId) redirect("/sign-in?notice=account-created-sign-in-failed");
+  const session = await establishAppSessionForUser(auth.user);
+  if (!session.ok) redirect("/sign-in?notice=account-created-pending-access");
   redirect(getSessionHomePath());
 }
 
@@ -477,54 +297,39 @@ export async function createAccountInvite(input: {
     };
   }
 
-  const [existingProfileResult, employeeResult] = await Promise.all([
+  const [existingProfileResult, employeeResult, issuer] = await Promise.all([
     supabase
       .from("profiles")
-      .select("id, display_name, employee_id")
+      .select("id, display_name, employee_id, role, company_id, site_id, business_area_id")
       .eq("email", normalizedEmail)
       .maybeSingle(),
     employeeId
       ? supabase
           .from("employees")
           .select(
-            "id, first_name, last_name, email, schedule_id, company_id, site_id, business_area_id",
+            "id, first_name, last_name, email, is_active, schedule_id, company_id, site_id, business_area_id",
           )
           .eq("id", employeeId)
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
+    supabase.from("profiles").select("id").eq("email", session.email)
+      .eq("company_id", session.companyId).eq("role", session.role).maybeSingle(),
   ]);
 
-  if (existingProfileResult.error) {
+  if (existingProfileResult.error || issuer.error || !issuer.data) {
     return {
       ok: false,
       message: "Could not verify whether that email already has an account.",
     };
   }
 
-  const existingProfile = existingProfileResult.data as ExistingProfileRow | null;
-
-  if (existingProfile) {
-    if (employeeId) {
-      return {
-        ok: false,
-        message: "That email already has an account. Link it to this employee instead?",
-        requiresAccountLink: true,
-        existingDisplayName: existingProfile.display_name,
-      };
-    }
-
-    return {
-      ok: false,
-      message: "That email already has an account.",
-    };
-  }
-
   const linkedEmployee = employeeResult.data as InviteEmployeeRow | null;
 
-  if (employeeId && (employeeResult.error || !linkedEmployee)) {
+  if (employeeId && (employeeResult.error || !linkedEmployee?.is_active ||
+    linkedEmployee.email?.trim().toLowerCase() !== normalizedEmail)) {
     return {
       ok: false,
-      message: "Could not load the linked employee for this invite.",
+      message: "Use the saved email address of an active employee for this invite.",
     };
   }
 
@@ -582,13 +387,37 @@ export async function createAccountInvite(input: {
     };
   }
 
+  const existing = existingProfileResult.data as ExistingProfileRow | null;
+  if (existing) {
+    if (session.role === "admin" && employeeId && existing.company_id === scope.companyId &&
+        existing.site_id === scope.siteId && existing.business_area_id === scope.businessAreaId &&
+        !existing.employee_id && existing.role !== "admin") {
+      return {
+        ok: false,
+        message: "That email already has an account. Link it to this employee instead?",
+        requiresAccountLink: true,
+        existingDisplayName: existing.display_name,
+      };
+    }
+    return { ok: false, message: "That email already has an account. Ask an admin to review Account health." };
+  }
+  if (employeeId) {
+    const linked = await supabase.from("profiles").select("id").eq("employee_id", employeeId).limit(1);
+    if (linked.error || linked.data?.length) {
+      return { ok: false, message: "Review the existing employee login in Account health before inviting." };
+    }
+  }
+
   const displayName = formatEmployeeDisplayName({ firstName, lastName });
-  const rawToken = randomBytes(32).toString("hex");
-  const tokenHash = hashInviteToken(rawToken);
-  const publicAppUrl = await getAuthRedirectOrigin();
+  const rawToken = invitationToken();
+  const verification = invitationToken();
 
   const inviteInsert = await supabase.from("account_invites").insert({
-    token_hash: tokenHash,
+    token_hash: inviteHash(rawToken),
+    verification_hash: inviteHash(verification),
+    verification_sent_at: new Date().toISOString(),
+    verification_sends: 1,
+    created_by_profile_id: issuer.data.id,
     email: normalizedEmail,
     first_name: firstName,
     last_name: lastName,
@@ -603,13 +432,13 @@ export async function createAccountInvite(input: {
   if (inviteInsert.error) {
     return {
       ok: false,
-      message: `Could not create the account invite: ${inviteInsert.error.message}`,
+      message: "Could not create the account invite. Check the employee and invitation setup.",
     };
   }
 
-  const inviteUrl = buildCreateAccountInviteUrl(normalizedEmail, rawToken, publicAppUrl);
+  const inviteUrl = buildCreateAccountInviteUrl(rawToken);
 
-  let message = `Invite created for ${displayName}.`;
+  let message: string;
 
   try {
     await sendAccountInviteEmail({
@@ -618,15 +447,12 @@ export async function createAccountInvite(input: {
       lastName,
       invitedByName: session.displayName,
       inviteToken: rawToken,
+      verification,
       role,
-      baseUrl: publicAppUrl,
     });
     message = `Invite created and emailed to ${normalizedEmail}.`;
-  } catch (error) {
-    // Logged rather than swallowed: a missing renderer made every one of these
-    // fail for months, and the fallback copy reads like a deliberate choice.
-    console.error(`Invite email to ${normalizedEmail} could not be sent:`, error);
-    message = `Invite created for ${displayName}. Copy the link below to share it manually.`;
+  } catch {
+    message = "Email delivery failed. Share the link so the employee can request a verification email.";
   }
 
   return {
@@ -645,10 +471,10 @@ export async function linkExistingAccountToEmployee(input: {
 }) {
   const session = await getAppSession();
 
-  if (!session || !["admin", "leader"].includes(session.role)) {
+  if (session?.role !== "admin") {
     return {
       ok: false,
-      message: "Only admins and leaders can link existing accounts.",
+      message: "Only admins can link existing accounts.",
     };
   }
 
@@ -679,13 +505,6 @@ export async function linkExistingAccountToEmployee(input: {
     };
   }
 
-  if (session.role === "leader" && role !== "worker") {
-    return {
-      ok: false,
-      message: "Leaders can only link worker accounts.",
-    };
-  }
-
   const supabase = getSupabaseAdminClient();
 
   if (!supabase) {
@@ -698,12 +517,12 @@ export async function linkExistingAccountToEmployee(input: {
   const [existingProfileResult, employeeResult] = await Promise.all([
     supabase
       .from("profiles")
-      .select("id, display_name, employee_id")
+      .select("id, display_name, employee_id, role, company_id, site_id, business_area_id")
       .eq("email", normalizedEmail)
       .maybeSingle(),
     supabase
       .from("employees")
-      .select("id, first_name, last_name, email, schedule_id, company_id, site_id, business_area_id")
+      .select("id, first_name, last_name, email, is_active, schedule_id, company_id, site_id, business_area_id")
       .eq("id", employeeId)
       .maybeSingle(),
   ]);
@@ -735,8 +554,11 @@ export async function linkExistingAccountToEmployee(input: {
 
   if (
     linkedEmployee.company_id !== session.companyId ||
-    linkedEmployee.site_id !== session.siteId ||
-    linkedEmployee.business_area_id !== session.businessAreaId
+    existingProfile.company_id !== linkedEmployee.company_id ||
+    existingProfile.site_id !== linkedEmployee.site_id ||
+    existingProfile.business_area_id !== linkedEmployee.business_area_id ||
+    !linkedEmployee.is_active || linkedEmployee.email?.trim().toLowerCase() !== normalizedEmail ||
+    existingProfile.employee_id || existingProfile.role === "admin"
   ) {
     return {
       ok: false,
@@ -744,14 +566,10 @@ export async function linkExistingAccountToEmployee(input: {
     };
   }
 
-  if (
-    session.role === "leader" &&
-    (!session.scheduleId || linkedEmployee.schedule_id !== session.scheduleId)
-  ) {
-    return {
-      ok: false,
-      message: "Leaders can only link accounts to employees on their own shift.",
-    };
+  const login = await supabase.auth.admin.getUserById(existingProfile.id);
+  if (login.error || !login.data.user?.email_confirmed_at ||
+      login.data.user.email?.trim().toLowerCase() !== normalizedEmail) {
+    return { ok: false, message: "Could not verify the existing login. Review Account health." };
   }
 
   const conflictingProfileResult = await supabase
@@ -792,7 +610,8 @@ export async function linkExistingAccountToEmployee(input: {
       business_area_id: linkedEmployee.business_area_id,
       employee_id: linkedEmployee.id,
     })
-    .eq("id", existingProfile.id);
+    .eq("id", existingProfile.id).is("employee_id", null).eq("role", existingProfile.role)
+    .eq("email", normalizedEmail).select("id").single();
 
   if (profileUpdate.error) {
     return {

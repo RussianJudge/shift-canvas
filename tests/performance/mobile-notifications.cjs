@@ -152,6 +152,8 @@ async function run() {
   assert.deepEqual((await get("settings")).subscriptions, []);
   assert.equal(tables.notification_email_subscriptions.length, 1);
   tables.profiles[0].employee_id = null;
+  await change({ action: "readAll" }, 401);
+  tables.profiles[0].role = "admin";
   assert.deepEqual(await get("all"), { linked: false, unread: 0, items: [] });
   await change({ action: "readAll" }, 403);
   console.log("mobile notifications passed");

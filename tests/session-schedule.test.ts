@@ -4,7 +4,7 @@ import { resolveSessionSchedule, type SessionProfile } from "../lib/session-sche
 
 const scope = { company_id: "company", site_id: "site", business_area_id: "area" };
 const shift = { ...scope, id: "schedule-604", name: "4" };
-const employee = { ...scope, id: "e", schedule_id: shift.id, shift };
+const employee = { ...scope, id: "e", is_active: true, schedule_id: shift.id, shift };
 const profile: SessionProfile = {
   ...scope, employee_id: employee.id, employee, email: "worker@example.test", display_name: "Worker", role: "worker",
 };
@@ -16,10 +16,14 @@ test("the session follows the linked employee after a transfer without a profile
   assert.deepEqual(resolveSessionSchedule({ ...profile, employee: moved }), { id: next.id, name: "2" });
 });
 
-test("standalone accounts and unassigned employees never inherit a stale home shift", () => {
+test("only admins may be standalone; an unassigned employee still has access", () => {
   const legacy = { ...profile, schedule_id: "old" };
   const noShift = { id: null, name: null };
-  assert.deepEqual(resolveSessionSchedule({ ...legacy, employee_id: null, employee: null }), noShift);
+  const standalone = { ...legacy, employee_id: null, employee: null };
+  assert.equal(resolveSessionSchedule(standalone), null);
+  assert.equal(resolveSessionSchedule({ ...standalone, role: "leader" }), null);
+  assert.deepEqual(resolveSessionSchedule({ ...standalone, role: "admin" }), noShift);
+  assert.equal(resolveSessionSchedule({ ...profile, employee: { ...employee, is_active: false } }), null);
   assert.deepEqual(resolveSessionSchedule({ ...legacy, employee: { ...employee, schedule_id: null, shift: null } }), noShift);
 });
 

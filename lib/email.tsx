@@ -1,4 +1,5 @@
 import { Resend } from "resend";
+import { invitePath } from "@/lib/account-invites";
 
 import {
   buildBatchIdempotencyKey,
@@ -64,20 +65,11 @@ function getNotificationEmailAllowlist() {
 }
 
 /**
- * Builds a direct account-creation link for the invite email.
- *
- * We deep-link into the dedicated sign-up page so invite links open directly
- * into the account creation flow with the intended email/token context.
+ * Only this request link may be shown to the inviter. Deliver the separate
+ * mailbox proof below directly to the recipient, never to Personnel.
  */
-export function buildCreateAccountInviteUrl(email: string, inviteToken?: string | null, baseUrl?: string | null) {
-  const inviteUrl = new URL("/sign-up", getPublicAppUrl(baseUrl));
-  inviteUrl.searchParams.set("email", email.trim().toLowerCase());
-
-  if (inviteToken) {
-    inviteUrl.searchParams.set("invite", inviteToken);
-  }
-
-  return inviteUrl.toString();
+export function buildCreateAccountInviteUrl(inviteToken: string) {
+  return new URL(invitePath(inviteToken), getPublicAppUrl()).toString();
 }
 
 /**
@@ -91,9 +83,9 @@ export async function sendAccountInviteEmail(input: {
   firstName?: string | null;
   lastName?: string | null;
   invitedByName?: string | null;
-  inviteToken?: string | null;
+  inviteToken: string;
+  verification: string;
   role?: AppRole;
-  baseUrl?: string | null;
 }) {
   const config = getResendConfig();
 
@@ -103,8 +95,8 @@ export async function sendAccountInviteEmail(input: {
 
   const { resend, from, replyTo } = config;
   const normalizedEmail = input.to.trim().toLowerCase();
-  const appBaseUrl = getPublicAppUrl(input.baseUrl);
-  const inviteUrl = buildCreateAccountInviteUrl(normalizedEmail, input.inviteToken, appBaseUrl);
+  const appBaseUrl = getPublicAppUrl();
+  const inviteUrl = new URL(invitePath(input.inviteToken, input.verification), appBaseUrl).toString();
   const recipientName =
     [input.firstName?.trim(), input.lastName?.trim()].filter(Boolean).join(" ") || "there";
   const roleLabel =
@@ -129,8 +121,6 @@ export async function sendAccountInviteEmail(input: {
   if (error) {
     throw new Error(error.message || "Resend failed to send the account invitation email.");
   }
-
-  return inviteUrl;
 }
 
 /**

@@ -151,7 +151,7 @@ async function readAppSession() {
     }).maybeSingle<WorkspaceSessionRow>();
 
     if (error) throw new Error("Could not refresh the workspace session.");
-    if (!data) return null;
+    if (!data || (data.role !== "admin" && !data.employee_id)) return null;
     return withViewingContext(cookieSession, {
       email: data.email,
       role: data.role,

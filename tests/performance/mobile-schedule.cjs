@@ -66,10 +66,13 @@ async function run() {
   await schedule("&team=team1", 404);
   tables.mobile_sessions[0].user_id = "leader";
   tables.profiles[1].employee_id = null;
-  const leader = await schedule("&team=team1");
-  assert.equal(leader.hasPersonal, false);
-  assert.equal(leader.teamId, "team1");
-  assert.equal(leader.personal, null);
+  await schedule("&team=team1", 401);
+  tables.mobile_sessions[0].user_id = "admin";
+  tables.profiles[2].employee_id = null;
+  const admin = await schedule("&team=team1");
+  assert.equal(admin.hasPersonal, false);
+  assert.equal(admin.teamId, "team1");
+  assert.equal(admin.personal, null);
   console.log("mobile schedule passed");
 }
 
