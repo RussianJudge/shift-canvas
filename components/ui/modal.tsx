@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 
@@ -42,19 +42,21 @@ export function Modal({
   dismissible = true,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const escapeCloseRef = useRef<(() => void) | null>(null);
   const id = useId();
   const titleId = `${id}-title`;
   const descriptionId = `${id}-description`;
 
-  const requestClose = useCallback(() => {
-    if (dismissible) onClose();
+  // Inline close handlers can change on every keystroke. Keep Escape current
+  // without restarting the dialog's focus and scroll lifecycle.
+  useLayoutEffect(() => {
+    escapeCloseRef.current = dismissible ? onClose : null;
   }, [dismissible, onClose]);
 
   useEffect(() => {
     if (!open) return;
 
-    restoreFocusRef.current =
+    const restoreFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const { overflow } = document.body.style;
@@ -67,7 +69,7 @@ export function Modal({
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.stopPropagation();
-        requestClose();
+        escapeCloseRef.current?.();
         return;
       }
 
@@ -91,9 +93,9 @@ export function Modal({
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
       document.body.style.overflow = overflow;
-      restoreFocusRef.current?.focus();
+      restoreFocus?.focus();
     };
-  }, [open, requestClose]);
+  }, [open]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -101,7 +103,10 @@ export function Modal({
     <div
       className="ui-modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) requestClose();
+        if (event.target !== event.currentTarget) return;
+        // Don't let the mouse down steal focus back from the opener.
+        event.preventDefault();
+        if (dismissible) onClose();
       }}
     >
       <div
