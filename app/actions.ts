@@ -154,50 +154,6 @@ function createNotificationId() {
   return `notification-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/**
- * Takes someone off the schedule before they are removed from the roster.
- *
- * Every table keyed on an employee cascades, so deleting the row alone would
- * clear their shifts — but silently, and without the cleanup that normally
- * follows a post falling vacant. The coverage they were counted in would stay
- * stale and the overtime their absence opens would never be offered to anyone.
- *
- * Returns the months touched, so the caller can run that cleanup once the
- * roster row is gone.
- */
-async function clearEmployeeScheduleWork(supabase: SupabaseAdminClient, employeeIds: string[]) {
-  if (employeeIds.length === 0) {
-    return { ok: true as const, months: [] as string[] };
-  }
-
-  const assignmentsResult = await supabase
-    .from("schedule_assignments")
-    .select("assignment_date")
-    .in("employee_id", employeeIds);
-
-  if (assignmentsResult.error) {
-    return { ok: false as const, message: assignmentsResult.error.message, months: [] as string[] };
-  }
-
-  const months = Array.from(
-    new Set(
-      ((assignmentsResult.data as Array<{ assignment_date: string }> | null) ?? []).map((row) =>
-        row.assignment_date.slice(0, 7),
-      ),
-    ),
-  );
-
-  for (const table of ["schedule_assignments", "sub_schedule_assignments", "sub_schedule_members"]) {
-    const { error } = await supabase.from(table).delete().in("employee_id", employeeIds);
-
-    if (error) {
-      return { ok: false as const, message: error.message, months };
-    }
-  }
-
-  return { ok: true as const, months };
-}
-
 async function createTemporaryLoanNotifications(
   supabase: SupabaseAdminClient,
   notifications: TemporaryLoanNotification[],
@@ -2393,7 +2349,33 @@ export async function cancelAcceptedMutual(input: CancelAcceptedMutualInput) {
   };
 }
 
-/** Persists add/edit/remove operations from the Personnel admin workspace. */
+/** Removal never shares an autosave with unrelated edits or falls back to hard deletion. */
+export async function removeEmployee(employeeId: string) {
+  const session = await requireActionRole(["admin", "leader"]);
+  const db = getSupabaseAdminClient();
+  if (!db || !session?.profileId || !session.companyId || !employeeId || session.employeeId === employeeId) {
+    return { ok: false, message: "You cannot remove this employee." };
+  }
+  const { data, error } = await db.rpc("offboard_employee_v1", {
+    p_actor: session.profileId, p_employee: employeeId, p_company: session.companyId,
+    p_site: session.activeSiteId ?? null, p_area: session.activeBusinessAreaId ?? null,
+  });
+  if (error || !Array.isArray(data)) {
+    const message = error?.code === "PGRST202"
+      ? "Removal requires the employee offboarding migration. Nothing was removed."
+      : error?.code === "42501" ? "You cannot remove this employee. Ask another administrator to review their account."
+      : "Could not confirm removal. Refresh Personnel and check the employee before retrying.";
+    return { ok: false, message };
+  }
+
+  // Do not sweep historical claims from the rest of the month.
+  if (data.length) scheduleShortfallNotifications(db, data, session);
+  for (const path of ["/personnel", "/schedule", "/schedule/print", "/sub-schedules", "/overtime",
+    "/mutuals", "/metrics", "/notifications"]) revalidatePath(path);
+  return { ok: true, message: "Employee removed. Access revoked and past records preserved." };
+}
+
+/** Persists add/edit operations from the Personnel admin workspace. */
 export async function savePersonnel(input: SavePersonnelInput) {
   const session = await requireActionRole(["admin", "leader"]);
 
@@ -2444,9 +2426,11 @@ export async function savePersonnel(input: SavePersonnelInput) {
     new Set(input.updates.flatMap((update) => update.competencyIds).filter(Boolean)),
   );
   const employeeIdsToUpdate = Array.from(new Set(input.updates.map((update) => update.employeeId).filter(Boolean)));
-  const employeeIdsToDelete = Array.from(new Set(input.deletedEmployeeIds.filter(Boolean)));
+  if (input.deletedEmployeeIds?.length) {
+    return { ok: false, message: "Refresh Personnel and use the removal confirmation to archive an employee." };
+  }
 
-  const [scheduleRowsResult, competencyRowsResult, existingEmployeeCompetenciesResult, deleteEmployeeRowsResult] = await Promise.all([
+  const [scheduleRowsResult, competencyRowsResult, existingEmployeeCompetenciesResult, existingEmployees] = await Promise.all([
     scheduleIds.length > 0
       ? supabase
           .from("schedules")
@@ -2465,11 +2449,9 @@ export async function savePersonnel(input: SavePersonnelInput) {
           .select("employee_id, competency_id")
           .in("employee_id", employeeIdsToUpdate)
       : Promise.resolve({ data: [], error: null }),
-    employeeIdsToDelete.length > 0
-      ? supabase
-          .from("employees")
-          .select("id, company_id, site_id, business_area_id")
-          .in("id", employeeIdsToDelete)
+    employeeIdsToUpdate.length > 0
+      ? supabase.from("employees").select("id, is_active, company_id, site_id, business_area_id")
+          .in("id", employeeIdsToUpdate)
       : Promise.resolve({ data: [], error: null }),
   ]);
 
@@ -2477,7 +2459,10 @@ export async function savePersonnel(input: SavePersonnelInput) {
   const competencyScopeRows = (competencyRowsResult.data as Array<{ id: string } & ScopedDatabaseRow> | null) ?? [];
   const existingEmployeeCompetencyRows =
     (existingEmployeeCompetenciesResult.data as Array<{ employee_id: string; competency_id: string }> | null) ?? [];
-  const deleteEmployeeScopeRows = (deleteEmployeeRowsResult.data as Array<{ id: string } & ScopedDatabaseRow> | null) ?? [];
+  if (existingEmployees.error || existingEmployees.data?.some(row =>
+    !row.is_active || !canAccessScope(session, scopeFromRow(row)))) {
+    return { ok: false, needsRefresh: true, message: "An employee is no longer active or available. Refresh Personnel." };
+  }
 
   if (scheduleRowsResult.error || scheduleScopeRows.length !== scheduleIds.length) {
     return {
@@ -2497,13 +2482,6 @@ export async function savePersonnel(input: SavePersonnelInput) {
     return {
       ok: false,
       message: "Could not load current employee competencies for cleanup.",
-    };
-  }
-
-  if (deleteEmployeeRowsResult.error || deleteEmployeeScopeRows.length !== employeeIdsToDelete.length) {
-    return {
-      ok: false,
-      message: "Could not resolve one or more employees selected for removal.",
     };
   }
 
@@ -2539,15 +2517,6 @@ export async function savePersonnel(input: SavePersonnelInput) {
       return {
         ok: false,
         message: "You do not have permission to assign one or more selected competencies.",
-      };
-    }
-  }
-
-  for (const row of deleteEmployeeScopeRows) {
-    if (!canAccessScope(session, scopeFromRow(row))) {
-      return {
-        ok: false,
-        message: "You do not have permission to remove one or more selected employees.",
       };
     }
   }
@@ -2662,39 +2631,6 @@ export async function savePersonnel(input: SavePersonnelInput) {
   // gap without going through the schedule save sweep.
   if (removedCompetencyCleanupResult.removedAssignments > 0) {
     scheduleShortfallNotifications(supabase, removedCompetencyCleanupResult.touchedMonths, session);
-  }
-
-  if (employeeIdsToDelete.length > 0) {
-    const clearResult = await clearEmployeeScheduleWork(supabase, employeeIdsToDelete);
-
-    if (!clearResult.ok) {
-      return {
-        ok: false,
-        message: `Could not clear scheduled work before removing employees: ${clearResult.message}`,
-      };
-    }
-
-    const { error: deleteError } = await supabase
-      .from("employees")
-      .delete()
-      .in("id", employeeIdsToDelete);
-
-    if (deleteError) {
-      return {
-        ok: false,
-        message: `Could not remove employees: ${deleteError.message}`,
-      };
-    }
-
-    // The posts they were filling are open now: release the overtime that
-    // depended on them and offer what their absence created.
-    if (clearResult.months.length > 0) {
-      const cleanupResult = await removeStaleOvertimeClaims(supabase, clearResult.months, session);
-
-      if (!cleanupResult.ok) {
-        console.error(`Overtime cleanup after removing employees failed: ${cleanupResult.message}`);
-      }
-    }
   }
 
   revalidatePath("/schedule");
@@ -3434,6 +3370,7 @@ export async function saveSubScheduleMembers(input: SaveSubScheduleMembersInput)
       ? await supabase
           .from("employees")
           .select("id, company_id, site_id, business_area_id")
+          .eq("is_active", true)
           .in("id", employeeIds)
       : { data: [], error: null };
 
@@ -3565,6 +3502,7 @@ export async function saveSubScheduleAssignments(input: SaveSubScheduleAssignmen
       ? supabase
           .from("employees")
           .select("id, company_id, site_id, business_area_id")
+          .eq("is_active", true)
           .in("id", employeeIds)
       : Promise.resolve({ data: [], error: null }),
     competencyIds.length > 0
@@ -4205,6 +4143,7 @@ export async function getCompetencyRemovalImpacts(input: {
   const employeeResult = await supabase
     .from("employees")
     .select("id, company_id, site_id, business_area_id")
+    .eq("is_active", true)
     .eq("id", input.employeeId)
     .maybeSingle();
   const employeeRow = employeeResult.data as ScopedDatabaseRow | null;

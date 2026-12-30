@@ -70,7 +70,7 @@ import type {
  * the UI mostly unaware of table layouts and row naming conventions.
  */
 type DataClient = NonNullable<ReturnType<typeof getSupabaseAdminClient>>;
-type SupabaseQueryError = { message: string };
+type SupabaseQueryError = { message: string; code?: string };
 type PaginatedQuery<T> = {
   range: (
     from: number,
@@ -2015,9 +2015,9 @@ export async function getEmployeeAccounts(session?: AppSession | null): Promise<
   }
 
   const result = await applySessionScope(
-    supabase.from("profiles").select("id, email, role, employee_id"),
+    supabase.from("profiles").select("id, email, role, employee_id, employee:employees!employee_id!inner(id)"),
     session,
-  ).not("employee_id", "is", null);
+  ).eq("employee.is_active", true);
 
   if (result.error) {
     logSnapshotQueryErrors("Employee accounts", [["profiles", result.error]]);
@@ -3001,6 +3001,7 @@ export async function getEmployeeContactsByIds(
   const { data, error } = await supabase
     .from("employees")
     .select("id, email, first_name, last_name")
+    .eq("is_active", true)
     .in("id", uniqueIds)
     .eq("company_id", scope.companyId)
     .eq("site_id", scope.siteId)
@@ -3201,6 +3202,7 @@ export async function getLeaderEmployeeIdsForSchedules(
   const employeesResult = await supabase
     .from("employees")
     .select("id, schedule_id")
+    .eq("is_active", true)
     .in("id", leaderEmployeeIds)
     .in("schedule_id", uniqueIds)
     .eq("company_id", scope.companyId)

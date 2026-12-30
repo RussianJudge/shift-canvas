@@ -30,15 +30,14 @@ export async function loadAccountSession(userId: string, { includeNames = true }
     };
   }
 
-  return readSessionProfile(supabase, "id", userId, includeNames);
+  return readSessionProfile(supabase, userId, includeNames);
 }
 
 // Resolve the roster and its shift in the same request as the login. Left joins
 // keep standalone administrators and employees awaiting a shift signed in.
 export async function readSessionProfile(
   supabase: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
-  column: "id" | "email",
-  value: string,
+  userId: string,
   includeNames: boolean,
 ) {
   const names = includeNames
@@ -47,18 +46,18 @@ export async function readSessionProfile(
   const { data: profile, error } = await supabase
     .from("profiles")
     .select(`
-      email,display_name,role,employee_id,company_id,site_id,business_area_id,
+      id,email,display_name,role,employee_id,company_id,site_id,business_area_id,
       employee:employees!employee_id(
         id,is_active,schedule_id,company_id,site_id,business_area_id,
         shift:schedules!schedule_id(id,name,company_id,site_id,business_area_id)
       )${names}
     `)
-    .eq(column, value)
+    .eq("id", userId)
     .maybeSingle<SessionProfile>();
 
   if (error) return { ok: false, reason: "auth-unavailable" } as const;
   const home = profile && resolveSessionSchedule(profile);
-  if (!profile || !home || !profile.company_id || !profile.site_id || !profile.business_area_id ||
+  if (!profile || profile.id !== userId || !home || !profile.company_id || !profile.site_id || !profile.business_area_id ||
       !["admin", "leader", "worker"].includes(profile.role) ||
       (includeNames && (!profile.company || profile.site?.company_id !== profile.company_id ||
         profile.area?.site_id !== profile.site_id))) {
@@ -66,6 +65,7 @@ export async function readSessionProfile(
   }
 
   const session: AppSession = {
+    profileId: profile.id,
     email: profile.email,
     role: profile.role,
     displayName: profile.display_name || profile.email.split("@")[0] || "User",

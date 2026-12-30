@@ -15,10 +15,17 @@ async function readHealth() {
   if (!db || session?.role !== "admin" || !session.companyId) return null;
   const company = session.companyId;
   const scope = "company_id,site_id,business_area_id";
+  const employeeFields = `id,first_name,last_name,email,schedule_id,is_active,${scope}`;
+  const readEmployees = async () => {
+    const result = await fetchAllRows<HealthEmployee>(db.from("employees")
+      .select(`${employeeFields},offboarded_at`).eq("company_id", company).order("id"));
+    // A pre-migration report is still usable but can never offer deletion.
+    if (result.error?.code !== "42703") return result;
+    return fetchAllRows<HealthEmployee>(db.from("employees")
+      .select(employeeFields).eq("company_id", company).order("id"));
+  };
   const [employees, profiles, schedules, sites, areas] = await Promise.all([
-    fetchAllRows<HealthEmployee>(db.from("employees")
-      .select(`id,first_name,last_name,email,schedule_id,is_active,${scope}`)
-      .eq("company_id", company).order("id")),
+    readEmployees(),
     fetchAllRows<HealthProfile>(db.from("profiles")
       .select(`id,display_name,email,role,employee_id,updated_at,${scope}`)
       .eq("company_id", company).order("id")),
@@ -31,8 +38,10 @@ async function readHealth() {
     throw new Error("Incomplete account health report.");
   }
   // Require the acting admin to still exist in the report's company.
-  const actor = profiles.data.find(p => p.email === session.email);
+  const actor = profiles.data.find(p => p.id === session.profileId && p.email === session.email);
   if (actor?.role !== "admin") return null;
+  if (actor.employee_id && !employees.data.some(e => e.id === actor.employee_id && e.is_active &&
+    e.site_id === actor.site_id && e.business_area_id === actor.business_area_id)) return null;
   const report = buildHealthReport(session, {
     employees: employees.data, profiles: profiles.data, schedules: schedules.data,
     sites: sites.data, areas: areas.data,
@@ -62,9 +71,10 @@ export async function loadAccountHealth() {
 export async function repairAccountHealth(input: {
   revision: string;
   profileId: string;
-  action: HealthAction;
+  action: Exclude<HealthAction, "delete">;
 }) {
   const stale = { ok: false, message: "The account or roster changed. Refresh the report and review it again." };
+  if (input.action !== "link" && input.action !== "unlink") return stale;
   try {
     const result = await readHealth();
     if (!result) return { ok: false, message: "Only an administrator can repair accounts." };
@@ -100,5 +110,38 @@ export async function repairAccountHealth(input: {
     return { ok: true, message: message[input.action] };
   } catch {
     return { ok: false, message: "Unable to confirm the result. Refresh the report before retrying." };
+  }
+}
+
+/** Permanent deletion is never part of archiving an employee or an account repair. */
+export async function deleteArchivedLogin(input: {
+  revision: string;
+  profileId: string;
+  confirmation: string;
+}) {
+  const stale = { ok: false, message: "Check the email and refresh Account health before retrying." };
+  try {
+    const result = await readHealth();
+    if (!result) return { ok: false, message: "Only admins can delete archived logins." };
+    const { report, db, actor, logins, people } = result;
+    const row = report.rows.find(r => r.revision === input.revision);
+    const profile = logins.get(input.profileId);
+    const employee = row?.employee && people.get(row.employee.id);
+    if (!row || !profile || !employee || employee.is_active || !employee.offboarded_at ||
+        profile.id === actor.id || profile.employee_id !== employee.id ||
+        !row.accounts.some(a => a.id === profile.id && a.action === "delete") ||
+        !profile.email || input.confirmation.trim().toLowerCase() !== profile.email.toLowerCase()) return stale;
+
+    const { data, error } = await db.auth.admin.getUserById(profile.id);
+    if (error || data.user?.id !== profile.id || !data.user.banned_until ||
+        !(Date.parse(data.user.banned_until) > Date.now()) ||
+        data.user.email?.toLowerCase() !== profile.email.toLowerCase()) return stale;
+
+    const deleted = await db.auth.admin.deleteUser(profile.id);
+    if (deleted.error) return { ok: false, message: "Could not delete the login. It remains disabled." };
+    revalidatePath("/personnel");
+    return { ok: true, message: "Login permanently deleted. Employee history retained." };
+  } catch {
+    return { ok: false, message: "Could not confirm deletion. Refresh Account health before retrying." };
   }
 }

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 
-import { getCompetencyRemovalImpacts, savePersonnel } from "@/app/actions";
+import { getCompetencyRemovalImpacts, removeEmployee, savePersonnel } from "@/app/actions";
 import { createAccountInvite, linkExistingAccountToEmployee, updateAccountRole } from "@/app/auth-actions";
 import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
@@ -57,7 +57,6 @@ type CsvPreviewRow = {
 
 type PendingCsvImport = {
   employees: EditableEmployee[];
-  deletedEmployeeIds: string[];
   rows: CsvPreviewRow[];
   summary: string;
 };
@@ -116,10 +115,14 @@ function formatShortDate(isoDate: string) {
 
 function RemoveEmployeeModal({
   employeeName,
+  busy,
+  error,
   onCancel,
   onConfirm,
 }: {
   employeeName: string;
+  busy: boolean;
+  error: string;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -133,19 +136,22 @@ function RemoveEmployeeModal({
       onClose={onCancel}
       eyebrow="Personnel"
       title="Remove employee?"
-      description={`Remove ${employeeName} from Personnel? This change will save automatically after confirmation.`}
+      description={`Remove ${employeeName} from Personnel? This blocks sign-in, ends sessions, cancels outstanding invitations and clears work and overtime from today onward. Past records and the disabled login are kept.`}
+      dismissible={!busy}
       size="sm"
       footer={
         <>
-          <Button variant="secondary" onClick={onCancel}>
+          <Button variant="secondary" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
-          <Button variant="destructive" onClick={onConfirm}>
+          <Button variant="destructive" loading={busy} onClick={onConfirm}>
             Remove employee
           </Button>
         </>
       }
-    />
+    >
+      {error ? <p role="alert">{error}</p> : null}
+    </Modal>
   );
 }
 
@@ -662,7 +668,8 @@ function EmployeeSettingsModal({
             <strong>Remove employee</strong>
             <span>Removes {getEditableEmployeeDisplayName(employee)} from Personnel.</span>
           </div>
-          <Button variant="destructive" size="sm" onClick={onRemove} disabled={isBusy}>
+          <Button variant="destructive" size="sm" onClick={onRemove}
+            disabled={isBusy || isSelfAccount || (!canInviteElevatedRoles && (hasMultipleAccounts || (!!account && account.role !== "worker")))}>
             Remove
           </Button>
         </div>
@@ -886,7 +893,7 @@ export function PersonnelPanel({
 
   const [employees, setEmployees] = useState(initialEmployees);
   const [baselineEmployees, setBaselineEmployees] = useState(initialEmployees);
-  const [deletedEmployeeIds, setDeletedEmployeeIds] = useState<string[]>([]);
+  const [removalError, setRemovalError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
   const [view, setView] = useState<"directory" | "health">("directory");
   const showHealth = viewer.role === "admin" && view === "health";
@@ -1013,11 +1020,8 @@ export function PersonnelPanel({
         .filter((employee) => JSON.stringify(baselineMap.get(employee.employeeId)) !== JSON.stringify(employee)),
     [baselineMap, employees],
   );
-  const hasChanges = dirtyUpdates.length > 0 || deletedEmployeeIds.length > 0;
-  const personnelSaveSignature = useMemo(
-    () => JSON.stringify({ updates: dirtyUpdates, deletedEmployeeIds }),
-    [deletedEmployeeIds, dirtyUpdates],
-  );
+  const hasChanges = dirtyUpdates.length > 0;
+  const personnelSaveSignature = useMemo(() => JSON.stringify(dirtyUpdates), [dirtyUpdates]);
 
   /**
    * Adopts a changed server payload without discarding the viewer's work.
@@ -1025,13 +1029,11 @@ export function PersonnelPanel({
    * This used to reset on the identity of `initialEmployees`, which changes on
    * every revalidation — including the one this panel's own autosave triggers.
    * The search, both filters, a staged CSV import, a half-typed new employee and
-   * any row edited during the save round trip all went with it, and a removal
-   * waiting on autosave lost the id it needed to delete.
+   * any row edited during the save round trip all went with it.
    *
    * So the sync runs only when the server data actually differs, and then merges
    * rather than replaces: rows the viewer has edited stay theirs, rows they
-   * added that have not reached the server survive, and pending removals keep
-   * their place. Nothing the server does not own is touched.
+   * added that have not reached the server survive.
    */
   useEffect(() => {
     const signature = buildEmployeesSignature(initialEmployees);
@@ -1047,8 +1049,6 @@ export function PersonnelPanel({
 
     appliedEmployeesSignatureRef.current = signature;
 
-    const serverIds = new Set(initialEmployees.map((employee) => employee.id));
-
     setEmployees((current) =>
       cloneEmployees(
         mergeServerRows({
@@ -1057,15 +1057,13 @@ export function PersonnelPanel({
           baselineRows: baselineEmployees,
           getId: (employee) => employee.id,
           isEdited: (local) => dirtyEmployeeIds.has(local.id),
-          removalPendingIds: deletedEmployeeIds,
         }),
       ),
     );
 
     setBaselineEmployees(cloneEmployees(initialEmployees));
-    setDeletedEmployeeIds((current) => current.filter((employeeId) => serverIds.has(employeeId)));
     lastPersonnelSaveSignatureRef.current = "";
-  }, [baselineEmployees, deletedEmployeeIds, dirtyEmployeeIds, initialEmployees]);
+  }, [baselineEmployees, dirtyEmployeeIds, initialEmployees]);
 
 
   useEffect(() => {
@@ -1306,7 +1304,7 @@ export function PersonnelPanel({
     }
 
     if (
-      hasValidationErrors ||
+      hasValidationErrors || pendingRemoveEmployeeId ||
       isSaving ||
       personnelSaveSignature === lastPersonnelSaveSignatureRef.current
     ) {
@@ -1315,7 +1313,6 @@ export function PersonnelPanel({
 
     const employeeSnapshot = cloneEmployees(employees);
     const updates = dirtyUpdates;
-    const employeeIdsToDelete = [...deletedEmployeeIds];
     const signature = personnelSaveSignature;
 
     const timer = window.setTimeout(() => {
@@ -1325,15 +1322,14 @@ export function PersonnelPanel({
       startSaveTransition(async () => {
         const result = await savePersonnel({
           updates,
-          deletedEmployeeIds: employeeIdsToDelete,
+          deletedEmployeeIds: [],
         } as SavePersonnelInput);
 
         setStatusMessage(result.ok ? "Personnel changes saved automatically." : result.message);
 
         if (result.ok) {
           setBaselineEmployees(employeeSnapshot);
-          setDeletedEmployeeIds([]);
-        } else {
+        } else if (!result.needsRefresh) {
           lastPersonnelSaveSignatureRef.current = "";
         }
       });
@@ -1341,7 +1337,7 @@ export function PersonnelPanel({
 
     return () => window.clearTimeout(timer);
   }, [
-    deletedEmployeeIds,
+    pendingRemoveEmployeeId,
     dirtyUpdates,
     employees,
     hasChanges,
@@ -1484,7 +1480,6 @@ export function PersonnelPanel({
         createEmployeeLookupKeys(employee).map((key) => [key, index] as const),
       ),
     );
-    const restoredIds = new Set<string>();
     const previewRows: CsvPreviewRow[] = [];
     const unknownSchedules = new Set<string>();
     const unknownCompetencies = new Set<string>();
@@ -1609,7 +1604,6 @@ export function PersonnelPanel({
         createEmployeeLookupKeys(nextEmployee).forEach((key) => indexByName.set(key, matchedIndex));
       }
 
-      restoredIds.add(nextEmployee.id);
       importedCount += 1;
 
       previewRows.push({
@@ -1635,7 +1629,6 @@ export function PersonnelPanel({
 
     setPendingCsvImport({
       employees: nextEmployees,
-      deletedEmployeeIds: deletedEmployeeIds.filter((employeeId) => !restoredIds.has(employeeId)),
       rows: previewRows,
       summary: details || "CSV import ready to apply.",
     });
@@ -1648,7 +1641,6 @@ export function PersonnelPanel({
     }
 
     setEmployees(pendingCsvImport.employees);
-    setDeletedEmployeeIds(pendingCsvImport.deletedEmployeeIds);
     setStatusMessage(pendingCsvImport.summary);
     setPendingCsvImport(null);
   }
@@ -1736,22 +1728,25 @@ export function PersonnelPanel({
   }
 
   function handleConfirmRemoveEmployee() {
-    if (!pendingRemoveEmployee) {
-      setPendingRemoveEmployeeId(null);
-      return;
-    }
-
+    if (!pendingRemoveEmployee || isSaving) return;
     const employeeId = pendingRemoveEmployee.id;
-    const employeeName = getEditableEmployeeDisplayName(pendingRemoveEmployee);
-
-    setEmployees((current) => current.filter((employee) => employee.id !== employeeId));
-
-    if (baselineMap.has(employeeId)) {
-      setDeletedEmployeeIds((current) => [...current, employeeId]);
-    }
-
-    setPendingRemoveEmployeeId(null);
-    setStatusMessage(`${employeeName} removed. Autosave will run shortly.`);
+    setRemovalError("");
+    startSaveTransition(async () => {
+      try {
+        const result = baselineMap.has(employeeId) ? await removeEmployee(employeeId)
+          : { ok: true, message: "Unsaved row discarded." };
+        if (!result.ok) {
+          setRemovalError(result.message);
+          return;
+        }
+        setEmployees(current => current.filter(employee => employee.id !== employeeId));
+        setBaselineEmployees(current => current.filter(employee => employee.id !== employeeId));
+        setPendingRemoveEmployeeId(null);
+        setStatusMessage(result.message);
+      } catch {
+        setRemovalError("Could not confirm removal. Refresh Personnel to check before retrying.");
+      }
+    });
   }
 
   function handleConfirmLinkExistingAccount() {
@@ -1909,7 +1904,7 @@ export function PersonnelPanel({
         {hasValidationErrors
           ? "Fix highlighted rows before autosave can continue."
           : isSaving
-          ? "Saving personnel changes automatically..."
+          ? pendingRemoveEmployeeId ? "Removing employee..." : "Saving personnel changes automatically..."
           : statusMessage}
       </p>
 
@@ -2154,8 +2149,8 @@ export function PersonnelPanel({
         hasMultipleAccounts={settingsAccounts.length > 1}
         canChangeAccountRole={canInviteAdmin}
         isSelfAccount={
-          (settingsAccounts[0]?.email ?? "").toLowerCase() ===
-          viewer.email.toLowerCase()
+          settingsEmployee.id === viewer.employeeId ||
+          settingsAccounts.some(account => account.email.toLowerCase() === viewer.email.toLowerCase())
         }
         onAccountRoleChange={(role) => handleAccountRoleChange(settingsEmployee.id, role)}
         inviteLink={settingsInviteLink}
@@ -2169,6 +2164,7 @@ export function PersonnelPanel({
         onCopyLink={handleCopySettingsInviteLink}
         onRemove={() => {
           setSettingsEmployeeId(null);
+          setRemovalError("");
           setPendingRemoveEmployeeId(settingsEmployee.id);
         }}
         onClose={() => {
@@ -2181,6 +2177,8 @@ export function PersonnelPanel({
     {pendingRemoveEmployee ? (
       <RemoveEmployeeModal
         employeeName={getEditableEmployeeDisplayName(pendingRemoveEmployee)}
+        busy={isSaving}
+        error={removalError}
         onCancel={() => setPendingRemoveEmployeeId(null)}
         onConfirm={handleConfirmRemoveEmployee}
       />

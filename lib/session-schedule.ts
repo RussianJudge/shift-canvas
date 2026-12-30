@@ -2,6 +2,7 @@ import type { ScopedDatabaseRow } from "./action-scope";
 import type { AppRole } from "./types";
 
 export type SessionProfile = ScopedDatabaseRow & {
+  id: string;
   email: string;
   display_name: string;
   role: AppRole;

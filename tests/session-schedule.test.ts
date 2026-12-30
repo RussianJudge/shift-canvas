@@ -6,7 +6,7 @@ const scope = { company_id: "company", site_id: "site", business_area_id: "area"
 const shift = { ...scope, id: "schedule-604", name: "4" };
 const employee = { ...scope, id: "e", is_active: true, schedule_id: shift.id, shift };
 const profile: SessionProfile = {
-  ...scope, employee_id: employee.id, employee, email: "worker@example.test", display_name: "Worker", role: "worker",
+  ...scope, id: "profile", employee_id: employee.id, employee, email: "worker@example.test", display_name: "Worker", role: "worker",
 };
 
 test("the session follows the linked employee after a transfer without a profile update", () => {

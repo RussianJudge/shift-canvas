@@ -11,6 +11,7 @@ export interface HealthEmployee extends Identity {
   last_name: string | null;
   email: string | null;
   is_active: boolean;
+  offboarded_at?: string | null;
 }
 
 export interface HealthProfile extends Identity {
@@ -21,8 +22,8 @@ export interface HealthProfile extends Identity {
   updated_at: string;
 }
 
-export type HealthAction = "link" | "unlink";
-export type HealthIssue = "duplicate" | "identity" | "unlinked" | "email" | "missing" | "standalone";
+export type HealthAction = "link" | "unlink" | "delete";
+export type HealthIssue = "duplicate" | "identity" | "unlinked" | "email" | "missing" | "standalone" | "archived";
 
 export interface HealthRow {
   id: string;
@@ -89,7 +90,7 @@ export function buildHealthReport(
   const accounts = profiles.filter(visible);
   const byId = new Map(employees.map(e => [e.id, e]));
   const byEmployee = group(profiles, p => p.employee_id);
-  const byEmail = group(employees, e => normalize(e.email));
+  const byEmail = group(employees.filter(e => !e.offboarded_at), e => normalize(e.email));
   const byLogin = group(profiles, p => normalize(p.email));
   const byName = group(roster, e => nameKey(employeeName(e)));
   const shifts = new Map(data.schedules.map(s => [s.id, s.name]));
@@ -100,7 +101,7 @@ export function buildHealthReport(
   });
   const account = (p: HealthProfile, action: HealthAction | null) => ({
     id: p.id, name: p.display_name, email: p.email, role: p.role,
-    action: normalize(p.email) === normalize(session.email) ? null : action,
+    action: p.id === session.profileId || normalize(p.email) === normalize(session.email) ? null : action,
   });
   const rows: HealthRow[] = [];
   const candidates = new Set<string>();
@@ -110,6 +111,14 @@ export function buildHealthReport(
   for (const p of accounts) {
     const linked = p.employee_id && byId.get(p.employee_id);
     if (linked && linked.is_active && visible(linked)) continue;
+    if (linked && !linked.is_active && linked.offboarded_at && visible(linked) && sameArea(linked, p)) {
+      rows.push({
+        id: "profile:" + p.id, area: areas.get(p.business_area_id) ?? "",
+        employee: employee(linked), accounts: [account(p, "delete")], issues: ["archived"],
+        note: "Employee removed. This login is disabled. Past work is retained.",
+      });
+      continue;
+    }
     const admin = p.role === "admin" && !p.employee_id;
     const matches = byEmail.get(normalize(p.email)) ?? [];
     const match = matches.length === 1 ? matches[0] : null;
@@ -189,7 +198,7 @@ export function buildHealthReport(
       issues, note,
     });
   }
-  const order: HealthIssue[] = ["identity", "duplicate", "unlinked", "email", "missing", "standalone"];
+  const order: HealthIssue[] = ["identity", "duplicate", "unlinked", "email", "missing", "standalone", "archived"];
   const priority = (row: HealthRow) => order.findIndex(issue => row.issues.includes(issue));
   const title = (row: HealthRow) => row.employee?.name || row.accounts[0]?.name || "";
   rows.sort((a, b) => priority(a) - priority(b) || title(a).localeCompare(title(b)));

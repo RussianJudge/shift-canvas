@@ -88,3 +88,15 @@ test("standalone admin logins and employees without logins are separate from act
   assert.deepEqual(result.rows.map(row => row.issues), [["missing"], ["standalone"]]);
   assert.equal(result.rows[1].accounts[0].action, null);
 });
+
+test("only explicitly offboarded logins in the current scope can be permanently deleted", () => {
+  const inactive = { ...employee, is_active: false };
+  const archived = { ...inactive, offboarded_at: "2026-12-01" };
+  const result = report([login], [archived]);
+  assert.equal(result.employees, 0);
+  assert.deepEqual(result.rows[0].issues, ["archived"]);
+  assert.equal(result.rows[0].accounts[0].action, "delete");
+  assert.equal(report([login], [inactive]).rows[0].accounts[0].action, null);
+  assert.equal(report([login], [{ ...archived, site_id: "elsewhere" }]).rows[0].accounts[0].action, null);
+  assert.equal(report([login], [archived], { ...admin, profileId: login.id }).rows[0].accounts[0].action, null);
+});

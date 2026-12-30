@@ -207,6 +207,7 @@ export interface AppNotification extends OrganizationScope {
 }
 
 export interface AppSession extends OrganizationContext, AdminViewScope {
+  profileId?: string;
   email: string;
   role: AppRole;
   displayName: string;

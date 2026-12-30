@@ -26,6 +26,10 @@ test("invitation-only signup: email proof, resend, reservation and role boundari
   assert.match(runFixture("invitation-only.cjs"), /invitation checks passed/);
 });
 
+test("Personnel removal and separate admin-only login deletion fail closed", () => {
+  assert.match(runFixture("offboarding.cjs"), /offboarding actions passed/);
+});
+
 test("overtime claim, release, cancellation, notifications and stale claim cleanup", () => {
   assert.match(runFixture("overtime-actions.cjs"), /overtime actions passed/);
 });

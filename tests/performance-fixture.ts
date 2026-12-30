@@ -7,7 +7,7 @@ const roles: AppRole[] = ["worker", "leader", "admin"];
 
 export function fixtureSession(role: AppRole = "worker"): AppSession {
   return {
-    email: role + "@example.invalid", displayName: "Fixture", role,
+    profileId: role, email: role + "@example.invalid", displayName: "Fixture", role,
     companyId: "company", siteId: "site", businessAreaId: "area",
     companyName: "Company", siteName: "Site", businessAreaName: "Area",
     scheduleId: "team0", scheduleName: "601", employeeId: "emp0",
@@ -89,7 +89,7 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
   };
   for (const [key, condition] of params) {
     if (["select", "order", "offset", "limit"].includes(key)) continue;
-    if (key.startsWith("shift.") || key.startsWith("qualifications.") || key.startsWith("sub.")) continue;
+    if (key.startsWith("shift.") || key.startsWith("employee.") || key.startsWith("qualifications.") || key.startsWith("sub.")) continue;
     const dot = condition.indexOf(".");
     const value = condition.slice(dot + 1);
     const values = new Set(value.slice(1, -1).split(","));
@@ -122,7 +122,9 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
   const offset = Number(params.get("offset") ?? 0);
   const select = params.get("select") ?? "";
   let results: object[] = rows;
-  if (table === "profiles" && select.includes("employee:employees!employee_id(")) {
+  if (table === "profiles" && select.includes("employee:employees!employee_id!inner(")) {
+    results = rows.filter(row => tables.employees.some(e => e.id === row.employee_id && embedded("employee", e)));
+  } else if (table === "profiles" && select.includes("employee:employees!employee_id(")) {
     results = rows.map(row => {
       const employee = tables.employees.find(e => e.id === row.employee_id);
       return {

@@ -147,6 +147,8 @@ async function main() {
   }
   tables = makeFixtures();
   tables.sub_schedule_competencies = [{ ...tables.schedule_competencies[0], sub_schedule_id: "sub1" }];
+  tables.employees.push({ ...tables.employees[0], id: "removed", is_active: false });
+  tables.profiles.push({ ...tables.profiles[0], id: "old", employee_id: "removed" });
   const [people, accounts] = await budget("personnel", 9, 1, () =>
     Promise.all([data.getPersonnelSnapshot(month, leader), data.getEmployeeAccounts(leader)]),
   );

@@ -27,7 +27,7 @@ const SESSION_SECRET =
   "shift-canvas-local-session-secret";
 
 type SessionEnvelope = {
-  version: 2;
+  version: 3;
   payload: AppSession;
 };
 
@@ -55,7 +55,7 @@ function sign(value: string) {
 function encodeSession(session: AppSession) {
   const payload = Buffer.from(
     JSON.stringify({
-      version: 2,
+      version: 3,
       payload: session,
     } satisfies SessionEnvelope),
   ).toString("base64url");
@@ -87,7 +87,7 @@ function decodeSession(value: string | undefined): AppSession | null {
   try {
     const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as SessionEnvelope;
 
-    if (decoded.version !== 2) {
+    if (decoded.version !== 3) {
       return null;
     }
 
@@ -95,6 +95,7 @@ function decodeSession(value: string | undefined): AppSession | null {
 
     if (
       !session ||
+      typeof session.profileId !== "string" || !session.profileId ||
       typeof session.email !== "string" ||
       typeof session.role !== "string" ||
       typeof session.displayName !== "string" ||
@@ -130,7 +131,7 @@ async function readAppSession() {
   const cookieStore = await cookies();
   const cookieSession = decodeSession(cookieStore.get(SESSION_COOKIE)?.value);
 
-  if (!cookieSession) {
+  if (!cookieSession?.profileId) {
     return null;
   }
 
@@ -144,15 +145,19 @@ async function readAppSession() {
   // Rollback is explicit. An unavailable RPC is not a deleted account, and a
   // signed but stale cookie cannot stand in for the database's scope checks.
   if (useSessionRpc) {
-    const { data, error } = await supabase.rpc("get_workspace_session_v1", {
+    const { data, error } = await supabase.rpc("get_workspace_session_v2", {
+      p_profile: cookieSession.profileId,
       p_email: cookieSession.email,
       p_active_site_id: cookieSession.activeSiteId ?? null,
       p_active_business_area_id: cookieSession.activeBusinessAreaId ?? null,
     }).maybeSingle<WorkspaceSessionRow>();
 
+    // While the new RPC rolls out, use only the ID-bound reader, never email alone.
+    if (error?.code === "PGRST202") return refreshById(cookieSession, cookieSession.profileId, supabase);
     if (error) throw new Error("Could not refresh the workspace session.");
     if (!data || (data.role !== "admin" && !data.employee_id)) return null;
     return withViewingContext(cookieSession, {
+      profileId: cookieSession.profileId,
       email: data.email,
       role: data.role,
       displayName: data.display_name || data.email.split("@")[0] || cookieSession.displayName,
@@ -169,7 +174,11 @@ async function readAppSession() {
     });
   }
 
-  const result = await readSessionProfile(supabase, "email", cookieSession.email, true);
+  return refreshById(cookieSession, cookieSession.profileId, supabase);
+}
+
+async function refreshById(cookieSession: AppSession, id: string, supabase: NonNullable<ReturnType<typeof getSupabaseAdminClient>>) {
+  const result = await readSessionProfile(supabase, id, true);
   if (!result.ok) {
     if (result.reason === "auth-unavailable") throw new Error("Could not refresh the workspace session.");
     return null;

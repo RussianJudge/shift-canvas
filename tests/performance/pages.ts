@@ -25,8 +25,8 @@ async function local(server: Server) {
 }
 
 const secret = randomBytes(32).toString("hex");
-function fixtureCookie(role: AppRole) {
-  const payload = Buffer.from(JSON.stringify({ version: 2, payload: fixtureSession(role) })).toString("base64url");
+function fixtureCookie(role: AppRole, version = 3) {
+  const payload = Buffer.from(JSON.stringify({ version, payload: fixtureSession(role) })).toString("base64url");
   return "shift-canvas-session=" + payload + "." + createHmac("sha256", secret).update(payload).digest("base64url");
 }
 
@@ -51,7 +51,7 @@ async function main() {
   let reads = 0;
   const database = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
-    const sessionRead = rpc && req.method === "POST" && url.pathname === "/rest/v1/rpc/get_workspace_session_v1";
+    const sessionRead = rpc && req.method === "POST" && url.pathname === "/rest/v1/rpc/get_workspace_session_v2";
     const monthsRead = overtimeRpc && req.method === "POST" && url.pathname === "/rest/v1/rpc/get_overtime_months_v1";
     if (url.pathname === "/rest/v1/overtime_claims" && url.searchParams.get("assignment_date")?.startsWith("gt.")) {
       futureReads++;
@@ -80,11 +80,11 @@ async function main() {
       for await (const chunk of req) body += chunk;
       const params = JSON.parse(body);
       assert.match(params.p_email, /^(worker|leader|admin)@example\.invalid$/);
-      const profile = tables.profiles.find(row => row.email === params.p_email);
+      const profile = tables.profiles.find(row => row.email === params.p_email && row.id === params.p_profile);
       const employee = tables.employees.find(row => row.id === profile?.employee_id);
       const shift = tables.schedules.find(row => row.id === employee?.schedule_id);
       assert.deepEqual(params, {
-        p_email: params.p_email, p_active_site_id: "site", p_active_business_area_id: "area",
+        p_email: params.p_email, p_profile: params.p_email.split("@")[0], p_active_site_id: "site", p_active_business_area_id: "area",
       });
       if (failSession) {
         res.writeHead(503, { "content-type": "application/json" }).end(JSON.stringify({ message: "fixture failure" }));
@@ -328,13 +328,13 @@ async function main() {
     } finally {
       release();
     }
+    const cookie = fixtureCookie("admin");
     if (rpc) {
       // Block the database rather than comparing wall times. First the neutral
       // shell, then the authenticated nav, must stream without the next result.
       let releaseSession!: () => void, releaseOptions!: () => void;
       sessionGate = new Promise<void>(resolve => { releaseSession = resolve; });
       optionsGate = new Promise<void>(resolve => { releaseOptions = resolve; });
-      const cookie = fixtureCookie("admin");
       try {
         const response = await realFetch(origin + "/schedule?month=" + month, {
           headers: { cookie }, signal: AbortSignal.timeout(10000),
@@ -361,27 +361,32 @@ async function main() {
         releaseOptions();
       }
 
-      async function scopeStatus(value: string, status: number, expectedReads: number) {
-        reads = 0;
-        const res = await realFetch(origin + "/api/admin-scope", { headers: { cookie: value } });
-        await res.text();
-        assert.equal(res.status, status);
-        assert.equal(reads, expectedReads);
-      }
-      const admin = tables.profiles.find(p => p.role === "admin")!;
-      await scopeStatus(cookie + "invalid", 401, 0);
-      await scopeStatus(cookie, 200, 3);
+    }
+    async function scopeStatus(value: string, status: number, expectedReads: number) {
+      reads = 0;
+      const res = await realFetch(origin + "/api/admin-scope", { headers: { cookie: value } });
+      await res.text();
+      assert.equal(res.status, status);
+      assert.equal(reads, expectedReads);
+    }
+    const admin = tables.profiles.find(p => p.role === "admin")!;
+    await scopeStatus(fixtureCookie("admin", 2), 401, 0);
+    await scopeStatus(cookie + "invalid", 401, 0);
+    await scopeStatus(cookie, 200, 3);
+    if (rpc) {
       // Expect a server error, not a successful response with stale permissions
       // or a sign-in redirect that treats an outage as a deleted profile.
       failSession = true;
       await scopeStatus(cookie, 500, 1);
       failSession = false;
-      admin.role = "worker";
-      await scopeStatus(cookie, 403, 1);
-      tables.profiles = tables.profiles.filter(p => p !== admin);
-      await scopeStatus(cookie, 401, 1);
-      console.log("Streaming, invalid signature, RPC failure, role change and deleted profile checks passed.");
     }
+    admin.role = "worker";
+    await scopeStatus(cookie, 403, 1);
+    tables.profiles = tables.profiles.filter(p => p !== admin);
+    await scopeStatus(cookie, 401, 1);
+    tables.profiles.push({ ...admin, role: "admin", id: "different-user-same-email" });
+    await scopeStatus(cookie, 401, 1);
+    console.log("Streaming, invalid cookie, role change, deleted and replaced profile checks passed.");
   } finally {
     console.info = log;
     http.close();

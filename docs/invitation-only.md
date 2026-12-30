@@ -26,13 +26,38 @@ Resending invalidates the old email. Password recovery does not create users.
 4. Deploy the new web and mobile API code before dropping the old profile
    shift column. Apply pending reviewed migrations in order, including
    `202612290001_account_health.sql`, `202612290002_employee_home_shift.sql`,
-   and finally `202612290003_invitation_only.sql`. The last migration replaces
+   and `202612290003_invitation_only.sql`. The invitation migration replaces
    the earlier signup trigger, expires legacy links and updates the session
    RPC. Never restore the old trigger on its own. Reissue outstanding links.
 5. Verify that direct signup is unavailable, use a controlled employee inbox
    to redeem one invitation, and confirm the link cannot be reused. Check
    web/mobile sign-in, password reset, and a standalone admin. Confirm no
    older deployments with legacy session checks remain publicly accessible.
+
+## Removing employees
+
+After the invitation rollout, apply `202612290004_employee_offboarding.sql`
+as the database owner. Test on an isolated project first. It checks the owner's
+Auth permissions, adds a live-session requirement to the workspace policies
+and installs a service-only removal function. Do not grant clients access to
+Auth tables. The web cookie format changes once: existing users sign in again.
+Remove older deployments that still accept email-only cookies or clear work
+before deleting an employee. Until this migration runs, removal fails closed.
+
+In **Personnel**, open employee settings and confirm **Remove employee**.
+This ends linked sessions, disables the linked logins and expires unused
+invitations to or from the employee. Work dated today or later (Edmonton
+calendar dates, including today's shift) is released. Past records and used
+invites remain. An employee cannot remove themselves. Leaders cannot remove
+privileged logins. Unlinked accounts are never disabled by email matching.
+
+Verify a test employee disappears from the roster, a previous web cookie and
+mobile token no longer open the workspace, an outstanding invitation fails,
+and past assignments still exist. Administrators can then use **Personnel >
+Account health > Disabled login** to permanently delete an individual login
+by confirming its email. This is irreversible and separate from removal.
+For a rehire, create a new employee and issue a new invitation after deleting
+the old disabled login. Do not reactivate archived rows.
 
 The server uses [Supabase Admin createUser](https://supabase.com/docs/reference/javascript/auth-admin-createuser)
 with email confirmation only after mailbox proof. The trigger also blocks
@@ -42,5 +67,6 @@ user creation to onboard employees. See [Auth settings](https://supabase.com/doc
 ## Local checks
 
 Run `npm test`, `npm run build`, and
-`node tests/performance/invitation-only-db.mjs /path/to/pglite-prefix`
+`node tests/performance/invitation-only-db.mjs /path/to/pglite-prefix` and
+`node tests/performance/offboarding-db.mjs /path/to/pglite-prefix`
 with an isolated installation of `@electric-sql/pglite`.

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { loadAccountHealth, repairAccountHealth } from "@/app/personnel/account-health-actions";
+import { deleteArchivedLogin, loadAccountHealth, repairAccountHealth } from "@/app/personnel/account-health-actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, TextInput } from "@/components/ui/field";
@@ -16,8 +16,9 @@ const categories = {
   email: "Email mismatch",
   missing: "No linked login",
   standalone: "Standalone admin",
+  archived: "Disabled login",
 } satisfies Record<HealthIssue, string>;
-const actionLabels = { link: "Link account", unlink: "Detach login" };
+const actionLabels = { link: "Link account", unlink: "Detach login", delete: "Delete login" };
 type Row = HealthRow & { revision: string };
 type Pending = { row: Row; login: Row["accounts"][number] };
 
@@ -25,12 +26,14 @@ function Confirmation({ pending, busy, onClose, onConfirm }: {
   pending: Pending;
   busy: boolean;
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm: (confirmation: string) => void;
 }) {
+  const [confirmation, setConfirmation] = useState("");
   const { login, row: { employee, accounts } } = pending;
   if (!employee || !login.action) return null;
   const remaining = accounts.filter(a => a.id !== login.id).map(a => a.email).join(", ");
   const messages = {
+    delete: `Permanently delete the disabled login ${login.email} for ${employee.name}? This cannot be undone. The employee's past work will remain.`,
     link: `Confirm that ${login.email} belongs to ${employee.name}. This login will gain access to their employee records and personal schedule. The ${ROLE_LABELS[login.role]} role will not change.`,
     unlink: `Remove ${login.email} from ${employee.name}? This ends mobile sessions and blocks workspace access until the login is linked again. The account is not deleted. Still linked: ${remaining}.`,
   };
@@ -40,13 +43,19 @@ function Confirmation({ pending, busy, onClose, onConfirm }: {
       footer={
         <>
           <Button disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button variant={login.action === "unlink" ? "destructive" : "primary"}
-            loading={busy} onClick={onConfirm}>
+          <Button variant={login.action === "link" ? "primary" : "destructive"}
+            disabled={busy || (login.action === "delete" && confirmation.trim().toLowerCase() !== login.email.toLowerCase())}
+            loading={busy} onClick={() => onConfirm(confirmation)}>
             {actionLabels[login.action]}
           </Button>
         </>
       }
-    />
+    >
+      {login.action === "delete" ? (
+        <TextInput label="Type the login email to confirm" type="email" autoComplete="off" disabled={busy}
+          value={confirmation} onChange={event => setConfirmation(event.target.value)} />
+      ) : null}
+    </Modal>
   );
 }
 
@@ -79,13 +88,14 @@ export default function AccountHealth({ onSettings }: { onSettings: (employeeId:
     setVersion(v => v + 1);
   }
 
-  async function confirmRepair() {
+  async function confirmRepair(confirmation: string) {
     if (!pending?.login.action || busy) return;
     setBusy(true);
     try {
-      const result = await repairAccountHealth({
-        action: pending.login.action, revision: pending.row.revision, profileId: pending.login.id,
-      });
+      const target = { revision: pending.row.revision, profileId: pending.login.id };
+      const result = pending.login.action === "delete"
+        ? await deleteArchivedLogin({ ...target, confirmation })
+        : await repairAccountHealth({ ...target, action: pending.login.action });
       if (result.ok) refresh(result.message);
       else setError(result.message);
     } catch {
@@ -182,6 +192,7 @@ export default function AccountHealth({ onSettings }: { onSettings: (employeeId:
                         </div>
                         {login.action ? (
                           <Button size="sm" disabled={busy || !!error}
+                            variant={login.action === "delete" ? "destructive" : "secondary"}
                             aria-label={actionLabels[login.action] + " for " + login.email}
                             onClick={() => { setMessage(""); setPending({ row, login }); }}>
                             {actionLabels[login.action]}
