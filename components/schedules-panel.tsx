@@ -5,7 +5,9 @@ import { WorkspaceMilestone } from "@/components/workspace-performance";
 import { useMemo, useState, useTransition } from "react";
 
 import { saveSchedules } from "@/app/actions";
+import { AddDraftModal } from "@/components/add-draft-modal";
 import { Button } from "@/components/ui/button";
+import { TextInput } from "@/components/ui/field";
 import { Modal } from "@/components/ui/modal";
 import type { SaveSchedulesInput, ScheduleUpdate, SchedulerSnapshot } from "@/lib/types";
 
@@ -21,16 +23,27 @@ type EditableSchedule = {
 };
 
 function RemoveScheduleModal({
-  scheduleName,
+  schedule,
   onCancel,
   onConfirm,
 }: {
-  scheduleName: string;
+  schedule: EditableSchedule;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  if (typeof document === "undefined") {
-    return null;
+  const { name, employeeCount } = schedule;
+  if (employeeCount > 0) {
+    return (
+      <Modal
+        open
+        onClose={onCancel}
+        eyebrow="Shifts"
+        title="Shift in use"
+        description={`Move ${employeeCount} employee${employeeCount === 1 ? "" : "s"} off ${name} in Personnel before removing this shift.`}
+        size="sm"
+        footer={<Button onClick={onCancel}>Close</Button>}
+      />
+    );
   }
 
   return (
@@ -39,7 +52,7 @@ function RemoveScheduleModal({
       onClose={onCancel}
       eyebrow="Shifts"
       title="Remove shift?"
-      description={`Remove ${scheduleName}? This change will not save until you click Save.`}
+      description={`Remove ${name}? This change will not save until you click Save.`}
       size="sm"
       footer={
         <>
@@ -140,6 +153,7 @@ export function SchedulesPanel({
   const [baselineSchedules, setBaselineSchedules] = useState(initialSchedules);
   const [deletedScheduleIds, setDeletedScheduleIds] = useState<string[]>([]);
   const [statusMessage, setStatusMessage] = useState("");
+  const [isAdding, setIsAdding] = useState(false);
   const [pendingRemoveScheduleId, setPendingRemoveScheduleId] = useState<string | null>(null);
   const [isSaving, startSaveTransition] = useTransition();
 
@@ -186,39 +200,28 @@ export function SchedulesPanel({
     );
   }
 
-  function handleAddSchedule() {
+  function handleAddSchedule(data: FormData) {
     const nextSchedule: EditableSchedule = {
       id: `schedule-${crypto.randomUUID().slice(0, 8)}`,
-      name: "New Shift",
-      startDate: new Date().toISOString().slice(0, 10),
-      dayShiftDays: 3,
-      nightShiftDays: 3,
-      offDays: 6,
+      name: String(data.get("name") ?? "").trim(),
+      startDate: String(data.get("startDate") ?? ""),
+      dayShiftDays: Number(data.get("dayShiftDays")),
+      nightShiftDays: Number(data.get("nightShiftDays")),
+      offDays: Number(data.get("offDays")),
       isActive: true,
       employeeCount: 0,
     };
 
+    const issues = getScheduleIssues(nextSchedule);
+    if (issues.length) return issues;
+
     setSchedules((current) => [nextSchedule, ...current]);
-    setStatusMessage("");
-  }
-
-  function handleRemoveSchedule(scheduleId: string) {
-    const schedule = schedules.find((entry) => entry.id === scheduleId);
-
-    if (!schedule) {
-      return;
-    }
-
-    if (schedule.employeeCount > 0) {
-      setStatusMessage(`Move ${schedule.employeeCount} employee${schedule.employeeCount === 1 ? "" : "s"} off ${schedule.name} before deleting it.`);
-      return;
-    }
-
-    setPendingRemoveScheduleId(scheduleId);
+    setStatusMessage(`${nextSchedule.name} added. Select Save to keep your changes.`);
+    return [];
   }
 
   function handleConfirmRemoveSchedule() {
-    if (!pendingRemoveSchedule) {
+    if (!pendingRemoveSchedule || pendingRemoveSchedule.employeeCount > 0) {
       setPendingRemoveScheduleId(null);
       return;
     }
@@ -271,11 +274,8 @@ export function SchedulesPanel({
       </div>
 
       <div className="shifts-toolbar">
-        {/* These were icon-only. The labels match the other admin pages and
-            make Save and Revert legible without a tooltip; the icons and
-            handlers are unchanged. */}
         <div className="shifts-toolbar__actions">
-          <Button variant="secondary" onClick={handleAddSchedule}>
+          <Button variant="secondary" onClick={() => setIsAdding(true)} disabled={isSaving}>
             <AddShiftIcon />
             Add shift
           </Button>
@@ -415,8 +415,8 @@ export function SchedulesPanel({
                       variant="subtle"
                       size="sm"
                       className="shifts-remove"
-                      onClick={() => handleRemoveSchedule(schedule.id)}
-                      disabled={schedule.employeeCount > 0}
+                      onClick={() => setPendingRemoveScheduleId(schedule.id)}
+                      disabled={isSaving}
                       title={
                         schedule.employeeCount > 0
                           ? "Move employees off this shift before deleting it."
@@ -444,9 +444,18 @@ export function SchedulesPanel({
       </div>
     </section>
 
+    {isAdding ? (
+      <AddDraftModal title="Add shift" onClose={() => setIsAdding(false)} onAdd={handleAddSchedule}>
+        <TextInput label="Name" name="name" required />
+        <TextInput label="Start date" name="startDate" type="date" required defaultValue={new Date().toISOString().slice(0, 10)} />
+        <TextInput label="Day on" name="dayShiftDays" type="number" min={0} defaultValue={3} required />
+        <TextInput label="Night on" name="nightShiftDays" type="number" min={0} defaultValue={3} required />
+        <TextInput label="Off days" name="offDays" type="number" min={0} defaultValue={6} required />
+      </AddDraftModal>
+    ) : null}
     {pendingRemoveSchedule ? (
       <RemoveScheduleModal
-        scheduleName={pendingRemoveSchedule.name}
+        schedule={pendingRemoveSchedule}
         onCancel={() => setPendingRemoveScheduleId(null)}
         onConfirm={handleConfirmRemoveSchedule}
       />

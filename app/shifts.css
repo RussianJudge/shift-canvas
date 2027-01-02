@@ -114,9 +114,7 @@
   flex-wrap: wrap;
 }
 
-/* Removal is staged and only applies on Save, and it is blocked
-   outright while employees are still assigned — the disabled state
-   carries that, with the reason in the button's title. */
+/* Staffed shifts explain the block in a dialog instead of staging removal. */
 .shifts-remove.ui-button {
   background: transparent;
   border-color: transparent;

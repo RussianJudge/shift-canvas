@@ -4,8 +4,9 @@ import { WorkspaceMilestone } from "@/components/workspace-performance";
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 
+import { AddDraftModal, CodeFields, COLOR_TOKENS } from "@/components/add-draft-modal";
 import { Button } from "@/components/ui/button";
-import { Select } from "@/components/ui/field";
+import { Select, TextInput } from "@/components/ui/field";
 import { Modal } from "@/components/ui/modal";
 import {
   saveCompetencies,
@@ -19,8 +20,6 @@ import type {
   SaveSubScheduleCompetenciesInput,
   SchedulerSnapshot,
 } from "@/lib/types";
-
-const COLOR_TOKENS = ["amber", "teal", "violet", "rose", "blue", "lime", "orange", "slate"];
 
 type EditableCompetency = {
   id: string;
@@ -137,6 +136,7 @@ export function CompetenciesPanel({
   const [competencies, setCompetencies] = useState(initialCompetencies);
   const [baselineCompetencies, setBaselineCompetencies] = useState(initialCompetencies);
   const [deletedCompetencyIds, setDeletedCompetencyIds] = useState<string[]>([]);
+  const [isAdding, setIsAdding] = useState(false);
   const [pendingRemoveCompetencyId, setPendingRemoveCompetencyId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [isSaving, startSaveTransition] = useTransition();
@@ -245,18 +245,21 @@ export function CompetenciesPanel({
     );
   }
 
-  function handleAddCompetency() {
+  function handleAddCompetency(data: FormData) {
     const nextCompetency: EditableCompetency = {
       id: `comp-${crypto.randomUUID().slice(0, 8)}`,
-      code: "Post 99",
-      label: "New competency",
-      colorToken: "slate",
-      requiredStaff: 1,
+      code: String(data.get("code") ?? "").trim(),
+      label: String(data.get("label") ?? "").trim(),
+      colorToken: String(data.get("colorToken")),
+      requiredStaff: Number(data.get("requiredStaff")),
       qualifiedEmployeeCount: 0,
     };
+    const issues = getCompetencyIssues(nextCompetency);
+    if (issues.length) return issues;
 
     setCompetencies((current) => [nextCompetency, ...current]);
-    setStatusMessage("");
+    setStatusMessage(`${nextCompetency.code} added. Select Save to keep your changes.`);
+    return [];
   }
 
   function handleRemoveCompetency(competencyId: string) {
@@ -393,7 +396,7 @@ export function CompetenciesPanel({
         <div className="competencies-toolbar__actions">
           {viewMode === "library" ? (
             <>
-              <Button variant="secondary" onClick={handleAddCompetency}>
+              <Button variant="secondary" onClick={() => setIsAdding(true)} disabled={isSaving}>
                 Add competency
               </Button>
               <Button
@@ -649,6 +652,12 @@ export function CompetenciesPanel({
         </div>
       )}
 
+      {isAdding ? (
+        <AddDraftModal title="Add competency" onClose={() => setIsAdding(false)} onAdd={handleAddCompetency}>
+          <CodeFields />
+          <TextInput label="Staff required" name="requiredStaff" type="number" min={1} defaultValue={1} required />
+        </AddDraftModal>
+      ) : null}
       {pendingRemoveCompetency ? (
         <RemoveCompetencyModal
           competency={pendingRemoveCompetency}

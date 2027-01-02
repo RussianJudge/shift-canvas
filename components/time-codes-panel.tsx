@@ -5,7 +5,9 @@ import { WorkspaceMilestone } from "@/components/workspace-performance";
 import { useEffect, useMemo, useState, useTransition } from "react";
 
 import { saveTimeCodes } from "@/app/actions";
+import { AddDraftModal, CodeFields, COLOR_TOKENS } from "@/components/add-draft-modal";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/field";
 import { Modal } from "@/components/ui/modal";
 import type {
   SaveTimeCodesInput,
@@ -14,8 +16,6 @@ import type {
   TimeCodeUsageMode,
   TimeCodeWorkStatus,
 } from "@/lib/types";
-
-const COLOR_TOKENS = ["amber", "teal", "violet", "rose", "blue", "lime", "orange", "slate"];
 
 type EditableTimeCode = {
   id: string;
@@ -123,6 +123,7 @@ export function TimeCodesPanel({
   const [timeCodes, setTimeCodes] = useState(initialTimeCodes);
   const [baselineTimeCodes, setBaselineTimeCodes] = useState(initialTimeCodes);
   const [deletedTimeCodeIds, setDeletedTimeCodeIds] = useState<string[]>([]);
+  const [isAdding, setIsAdding] = useState(false);
   const [pendingRemoveTimeCodeId, setPendingRemoveTimeCodeId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [isSaving, startSaveTransition] = useTransition();
@@ -179,18 +180,21 @@ export function TimeCodesPanel({
     );
   }
 
-  function handleAddTimeCode() {
+  function handleAddTimeCode(data: FormData) {
     const nextTimeCode: EditableTimeCode = {
       id: `time-${crypto.randomUUID().slice(0, 8)}`,
-      code: "NEW",
-      label: "New time code",
-      colorToken: "slate",
-      usageMode: "manual",
-      workStatus: "working",
+      code: String(data.get("code") ?? "").trim().toUpperCase(),
+      label: String(data.get("label") ?? "").trim(),
+      colorToken: String(data.get("colorToken")),
+      usageMode: data.get("usageMode") as TimeCodeUsageMode,
+      workStatus: data.get("workStatus") as TimeCodeWorkStatus,
     };
+    const issues = getTimeCodeIssues(nextTimeCode);
+    if (issues.length) return issues;
 
     setTimeCodes((current) => [nextTimeCode, ...current]);
-    setStatusMessage("");
+    setStatusMessage(`${nextTimeCode.code} added. Select Save to keep your changes.`);
+    return [];
   }
 
   function handleRemoveTimeCode(timeCodeId: string) {
@@ -400,7 +404,7 @@ export function TimeCodesPanel({
 
       <div className="time-codes-toolbar">
         <div className="time-codes-toolbar__actions">
-          <Button variant="secondary" onClick={handleAddTimeCode}>
+          <Button variant="secondary" onClick={() => setIsAdding(true)} disabled={isSaving}>
             <PlusIcon />
             Add time code
           </Button>
@@ -443,6 +447,20 @@ export function TimeCodesPanel({
         )}
       </div>
 
+      {isAdding ? (
+        <AddDraftModal title="Add time code" onClose={() => setIsAdding(false)} onAdd={handleAddTimeCode}>
+          <CodeFields />
+          <Select label="Usage" name="usageMode" defaultValue="manual">
+            <option value="manual">Manual</option>
+            <option value="projected_only">Projected only</option>
+            <option value="both">Both</option>
+          </Select>
+          <Select label="Counts as" name="workStatus" defaultValue="working">
+            <option value="working">Working</option>
+            <option value="off">Off</option>
+          </Select>
+        </AddDraftModal>
+      ) : null}
       {pendingRemoveTimeCode ? (
         <RemoveTimeCodeModal
           timeCode={pendingRemoveTimeCode}

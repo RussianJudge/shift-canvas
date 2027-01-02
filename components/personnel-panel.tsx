@@ -2,7 +2,7 @@
 
 import { WorkspaceMilestone } from "@/components/workspace-performance";
 
-import type { ChangeEvent } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -849,6 +849,59 @@ function AddEmployeeModal({
   );
 }
 
+function PersonnelViews({
+  viewer,
+  isSaving,
+  hasChanges,
+  onSettings,
+  children,
+}: {
+  viewer: AppSession;
+  isSaving: boolean;
+  hasChanges: boolean;
+  onSettings: (employeeId: string) => void;
+  children: ReactNode;
+}) {
+  const [view, setView] = useState<"directory" | "health">("directory");
+  const showHealth = viewer.role === "admin" && view === "health";
+
+  return (
+    <>
+      <div className="panel-heading personnel-heading">
+        <h1 className="panel-title">Personnel</h1>
+        {viewer.role === "admin" ? (
+          <SegmentedControl<"directory" | "health">
+            label="Personnel view"
+            value={view}
+            options={[
+              { value: "directory", label: "Directory" },
+              { value: "health", label: "Account health" },
+            ]}
+            onChange={setView}
+          />
+        ) : null}
+      </div>
+
+      {/* Switching views should not rebuild every employee and competency control. */}
+      <div hidden={showHealth}>{children}</div>
+      {showHealth ? (
+        isSaving || hasChanges ? (
+          <p role="status">{isSaving ? "Saving personnel changes..." :
+            "Finish saving changes in the directory before reviewing accounts."}</p>
+        ) : (
+          <AccountHealth
+            key={JSON.stringify([viewer.email, viewer.companyId, viewer.activeSiteId, viewer.activeBusinessAreaId])}
+            onSettings={(employeeId) => {
+              setView("directory");
+              onSettings(employeeId);
+            }}
+          />
+        )
+      ) : null}
+    </>
+  );
+}
+
 export function PersonnelPanel({
   snapshot,
   viewer,
@@ -895,8 +948,6 @@ export function PersonnelPanel({
   const [baselineEmployees, setBaselineEmployees] = useState(initialEmployees);
   const [removalError, setRemovalError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
-  const [view, setView] = useState<"directory" | "health">("directory");
-  const showHealth = viewer.role === "admin" && view === "health";
   const [search, setSearch] = useState("");
   const [selectedScheduleFilter, setSelectedScheduleFilter] = useState("all");
   const [selectedCompetencyFilter, setSelectedCompetencyFilter] = useState("all");
@@ -1776,37 +1827,15 @@ export function PersonnelPanel({
     <>
     <section className="panel-frame">
       <WorkspaceMilestone count={visibleEmployees.length} />
-      <div className="panel-heading personnel-heading">
-        <h1 className="panel-title">Personnel</h1>
-        {viewer.role === "admin" ? (
-          <SegmentedControl<"directory" | "health">
-            label="Personnel view"
-            value={view}
-            options={[
-              { value: "directory", label: "Directory" },
-              { value: "health", label: "Account health" },
-            ]}
-            onChange={setView}
-          />
-        ) : null}
-      </div>
-
-      {showHealth ? (
-        isSaving || hasChanges ? (
-          <p role="status">{isSaving ? "Saving personnel changes..." :
-            "Finish saving changes in the directory before reviewing accounts."}</p>
-        ) : (
-          <AccountHealth
-            key={JSON.stringify([viewer.email, viewer.companyId, viewer.activeSiteId, viewer.activeBusinessAreaId])}
-            onSettings={(employeeId) => {
-              setView("directory");
-              setSettingsInviteRole("worker");
-              setSettingsEmployeeId(employeeId);
-            }}
-          />
-        )
-      ) : (
-      <>
+      <PersonnelViews
+        viewer={viewer}
+        isSaving={isSaving}
+        hasChanges={hasChanges}
+        onSettings={(employeeId) => {
+          setSettingsInviteRole("worker");
+          setSettingsEmployeeId(employeeId);
+        }}
+      >
       <div className="personnel-toolbar">
         <div className="personnel-toolbar__filters">
           <TextInput
@@ -2114,8 +2143,7 @@ export function PersonnelPanel({
           </tbody>
         </table>
       </div>
-      </>
-      )}
+      </PersonnelViews>
     </section>
 
     {draftEmployee ? (
