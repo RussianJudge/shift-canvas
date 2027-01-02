@@ -1,6 +1,7 @@
 "use client";
 
 import { beginNavigation, WorkspaceMilestone } from "@/components/workspace-performance";
+import { teamPreviewCache } from "@/components/team-preview-cache";
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 
@@ -796,6 +797,7 @@ export function MutualsPanel({
       setStatusMessage(result.message);
 
       if (result.ok) {
+        teamPreviewCache.clear();
         setCancelAcceptedPostingId(null);
         loadMutualsMonth(viewMonth);
       }

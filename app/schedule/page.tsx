@@ -5,6 +5,7 @@ import { AllShiftsGrid } from "@/components/all-shifts-grid";
 import { PersonalScheduleView } from "@/components/personal-schedule-view";
 import { ScheduleScopeToggle } from "@/components/schedule-scope-toggle";
 import { MonthlyScheduler } from "@/components/monthly-scheduler";
+import { TeamSchedulePending } from "@/components/team-schedule-pending";
 import { ScheduleRouteLoading } from "@/components/route-loading";
 import { ScheduleContextSelector } from "@/components/schedule-context-selector";
 import { SubSchedulesPanel } from "@/components/sub-schedules-panel";
@@ -19,6 +20,7 @@ import {
   type ScheduleScope,
 } from "@/lib/schedule-scope";
 import { getCurrentDateKey, getCurrentMonthKey } from "@/lib/scheduling";
+import { teamPreviewAudience } from "@/lib/team-schedule-preview";
 
 export const dynamic = "force-dynamic";
 
@@ -85,15 +87,28 @@ async function ScheduleBoard({
 
   // Never pass an inaccessible sub-schedule ID through as a main shift.
   const requested = context?.kind === "sub" ? null : scheduleParam;
-  const snapshot = await measureLoader(context?.kind === "all" ? "schedule.all" : "schedule.team", session.role, () =>
-    getSchedulePageSnapshot(month, session, requested),
-  );
   if (context?.kind === "all") {
+    const snapshot = await measureLoader("schedule.all", session.role, () =>
+      getSchedulePageSnapshot(month, session, requested),
+    );
     return <AllShiftsGrid snapshot={snapshot} month={month} />;
+  }
+
+  const audience = teamPreviewAudience(session);
+  const snapshot = await measureLoader("schedule.team", session.role, () =>
+    getSchedulePageSnapshot(month, session, requested),
+  ).catch((error) => {
+    console.error("Team schedule could not load", error);
+    return null;
+  });
+  if (!snapshot) {
+    return <TeamSchedulePending audience={audience} month={month} scheduleId={requested} failed />;
   }
 
   return (
     <MonthlyScheduler
+      key={snapshot.selectedScheduleId}
+      previewAudience={audience}
       initialSnapshot={snapshot}
       canEdit={canManageWorkspace(session)}
       canManageSetBuilder={session.role !== "worker"}
@@ -125,12 +140,16 @@ export default async function SchedulePage({
   // the scoped sub-schedule list is available.
   const scheduleParam = resolvedSearchParams?.schedule?.trim() || session.scheduleId || null;
   const autoCreate = resolvedSearchParams?.new === "1";
+  const audience = teamPreviewAudience(session);
+  const isTeam = scope === "team" && parseScheduleContextParam(scheduleParam)?.kind === "main";
 
   return (
     <WorkspaceShellFrame viewer={session}>
       <Suspense
-        key={`${month}:${scheduleParam ?? ""}:${scope}`}
-        fallback={<ScheduleRouteLoading month={month} />}
+        key={JSON.stringify([audience, month, scheduleParam, scope])}
+        fallback={isTeam ? (
+          <TeamSchedulePending audience={audience} month={month} scheduleId={scheduleParam} />
+        ) : <ScheduleRouteLoading month={month} />}
       >
         <ScheduleBoard
           session={session}

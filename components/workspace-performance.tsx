@@ -11,7 +11,7 @@ const routes = [
 type Route = typeof routes[number];
 type Action = "sidebar" | "month" | "year" | "team" | "scope" | "history" | "entry";
 type Section = "competencies" | "overtime" | "fatigue" | "fragility" | "time-codes";
-type Marker = "shell" | "ready" | Section;
+type Marker = "shell" | "preview" | "ready" | Section;
 type Visit = {
   route: Route;
   mode: "document" | "client" | "bfcache";

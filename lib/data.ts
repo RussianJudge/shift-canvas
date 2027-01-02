@@ -1927,6 +1927,8 @@ export const getSchedulePageSnapshot = cache(async function getSchedulePageSnaps
   };
   const snapshot = await getScheduleReferenceSnapshot(month, session, {
     includeEmployeeCompetencies: Boolean(selection),
+    // A partial Team read must not replace a good preview or enable editing.
+    requireCompleteSnapshot: Boolean(selection),
     includeCompetencies: true,
     includeTimeCodes: true,
     includeSubSchedules: true,

@@ -26,6 +26,7 @@ import { parseMutualAssignmentNote } from "@/lib/mutuals";
 import { parseOvertimeAssignmentNote } from "@/lib/overtime";
 import { parseTemporaryLoanAssignmentNote } from "@/lib/temporary-loans";
 import { useWorkspaceNavigationGuard } from "@/components/workspace-shell";
+import { teamPreviewCache } from "@/components/team-preview-cache";
 import {
   getManualEntryTimeCodes,
 } from "@/lib/sub-schedules";
@@ -1291,6 +1292,8 @@ export function MonthlyScheduler({
   forcedScheduleId,
   initialSelectedScheduleId,
   scopeToggle = null,
+  previewAudience = null,
+  previewStatus = null,
 }: {
   initialSnapshot: SchedulePageSnapshot;
   canEdit: boolean;
@@ -1302,7 +1305,14 @@ export function MonthlyScheduler({
   initialSelectedScheduleId?: string | null;
   /** My schedule / Team, rendered by the page so the grid stays unaware of it. */
   scopeToggle?: ReactNode;
+  previewAudience?: string | null;
+  previewStatus?: ReactNode;
 }) {
+  const isPreview = previewStatus !== null;
+  useEffect(() => {
+    if (!isPreview) teamPreviewCache.remember(previewAudience, initialSnapshot);
+  }, [initialSnapshot, isPreview, previewAudience]);
+
   // `baselineAssignments` tracks the last server-confirmed state. `draftAssignments`
   // layers in local edits and set actions until auto-save confirms them or the user reverts.
   const router = useRouter();
@@ -1336,7 +1346,7 @@ export function MonthlyScheduler({
   const [selectedCoverageCompetencyId, setSelectedCoverageCompetencyId] = useState<string | null>(null);
   const [copiedSetTemplate, setCopiedSetTemplate] = useState<CopiedSetTemplate | null>(null);
   const [copiedColumnTemplate, setCopiedColumnTemplate] = useState<CopiedColumnTemplate | null>(
-    readCopiedColumnTemplateFromStorage,
+    () => isPreview ? null : readCopiedColumnTemplateFromStorage(),
   );
   const [dragRange, setDragRange] = useState<DragRange | null>(null);
   const [scheduleEmployeeOrderBySchedule, setScheduleEmployeeOrderBySchedule] = useState<Record<string, string[]>>(
@@ -2054,7 +2064,9 @@ export function MonthlyScheduler({
     setActiveSaveCount((current) => current + 1);
 
     try {
-      return await saveAssignments(input);
+      const result = await saveAssignments(input);
+      if (result.ok) teamPreviewCache.clear();
+      return result;
     } finally {
       activeSaveCountRef.current = Math.max(0, activeSaveCountRef.current - 1);
       setActiveSaveCount((current) => Math.max(0, current - 1));
@@ -2080,6 +2092,7 @@ export function MonthlyScheduler({
   }
 
   function refreshScheduleRoute() {
+    teamPreviewCache.clear();
     startRouteRefreshTransition(() => {
       router.refresh();
     });
@@ -2182,6 +2195,7 @@ export function MonthlyScheduler({
   }, [monthDays, selectedSetAnchorDate]);
 
   useEffect(() => {
+    if (isPreview) return;
     const savedDrafts = window.localStorage.getItem(STORAGE_KEY);
 
     if (savedDrafts) {
@@ -2206,7 +2220,7 @@ export function MonthlyScheduler({
     }
 
     setIsDraftHydrated(true);
-  }, []);
+  }, [isPreview]);
 
   useEffect(() => {
     setScheduleEmployeeOrderBySchedule(initialScheduleEmployeeOrderBySchedule);
@@ -2767,6 +2781,7 @@ export function MonthlyScheduler({
         return;
       }
 
+      teamPreviewCache.clear();
       const inSet = (date: string) => date >= startDate && date <= endDate;
       const removedClaimKeys = new Set<string>();
       if (!nextIsComplete) {
@@ -3081,7 +3096,7 @@ export function MonthlyScheduler({
       style={{ "--team-accent": getScheduleAccent(activeSchedule.id) } as CSSProperties}
     >
       {currentMonth === initialSnapshot.month && (visibleEmployees.length === 0 || virtualRows.length > 0) ? (
-        <WorkspaceMilestone month={currentMonth} count={visibleEmployees.length} />
+        <WorkspaceMilestone stage={isPreview ? "preview" : "ready"} month={currentMonth} count={visibleEmployees.length} />
       ) : null}
       {autosaveState.status !== "idle" ? (
         <div
@@ -3101,6 +3116,13 @@ export function MonthlyScheduler({
         </div>
       ) : null}
 
+      {isPreview ? (
+        <div className="scheduler-toolbar">
+          <strong>{activeSchedule.name}</strong>
+          <span>{formatMonthLabel(currentMonth)}</span>
+          {previewStatus}
+        </div>
+      ) : (
       <div className={`scheduler-toolbar ${isToolbarCollapsed ? "scheduler-toolbar--collapsed" : ""}`}>
         {scopeToggle}
 
@@ -3276,6 +3298,8 @@ export function MonthlyScheduler({
           </div>
         </div>
       </div>
+
+      )}
 
       {canManageSetBuilder ? (
         <section

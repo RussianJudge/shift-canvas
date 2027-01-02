@@ -1,6 +1,7 @@
 "use client";
 
 import { beginNavigation, WorkspaceMilestone } from "@/components/workspace-performance";
+import { teamPreviewCache } from "@/components/team-preview-cache";
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
@@ -1257,6 +1258,7 @@ export function OvertimePanel({
   }
 
   function refreshOvertimeBoard() {
+    teamPreviewCache.clear();
     reloadMyClaims();
     // Action results contain status, not the resulting staffing or swap rows.
     // Reconcile those against the server and also cover ambiguous timeouts.

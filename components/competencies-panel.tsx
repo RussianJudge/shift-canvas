@@ -1,6 +1,7 @@
 "use client";
 
 import { WorkspaceMilestone } from "@/components/workspace-performance";
+import { teamPreviewCache } from "@/components/team-preview-cache";
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 
@@ -298,6 +299,7 @@ export function CompetenciesPanel({
       setStatusMessage(result.message);
 
       if (result.ok) {
+        teamPreviewCache.clear();
         setBaselineCompetencies(cloneCompetencies(competencies));
         setDeletedCompetencyIds([]);
       }
@@ -337,6 +339,7 @@ export function CompetenciesPanel({
             setStatusMessage(result.message);
             return;
           }
+          teamPreviewCache.clear();
         }
 
         setStatusMessage("Main schedule competencies saved.");
@@ -355,6 +358,7 @@ export function CompetenciesPanel({
       setStatusMessage(result.message);
 
       if (result.ok) {
+        teamPreviewCache.clear();
         setBaselineTargetCompetencyIds([...draftTargetCompetencyIds]);
       }
     });

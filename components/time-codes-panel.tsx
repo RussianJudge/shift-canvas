@@ -1,6 +1,7 @@
 "use client";
 
 import { WorkspaceMilestone } from "@/components/workspace-performance";
+import { teamPreviewCache } from "@/components/team-preview-cache";
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 
@@ -233,6 +234,7 @@ export function TimeCodesPanel({
       setStatusMessage(result.message);
 
       if (result.ok) {
+        teamPreviewCache.clear();
         setBaselineTimeCodes(cloneTimeCodes(timeCodes));
         setDeletedTimeCodeIds([]);
       }

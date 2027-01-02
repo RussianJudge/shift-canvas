@@ -1,6 +1,7 @@
 "use client";
 
 import { WorkspaceMilestone } from "@/components/workspace-performance";
+import { teamPreviewCache } from "@/components/team-preview-cache";
 
 import type { ChangeEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -1379,6 +1380,7 @@ export function PersonnelPanel({
         setStatusMessage(result.ok ? "Personnel changes saved automatically." : result.message);
 
         if (result.ok) {
+          teamPreviewCache.clear();
           setBaselineEmployees(employeeSnapshot);
         } else if (!result.needsRefresh) {
           lastPersonnelSaveSignatureRef.current = "";
@@ -1437,6 +1439,7 @@ export function PersonnelPanel({
         return;
       }
 
+      teamPreviewCache.clear();
       setEmployees((current) => [{ ...newEmployee }, ...current]);
       setBaselineEmployees((current) => [{ ...newEmployee }, ...current]);
 
@@ -1731,6 +1734,7 @@ export function PersonnelPanel({
           return;
         }
 
+        teamPreviewCache.clear();
         setBaselineEmployees((current) =>
           current.map((entry) => (entry.id === employee.id ? { ...employee } : entry)),
         );
@@ -1790,6 +1794,7 @@ export function PersonnelPanel({
           setRemovalError(result.message);
           return;
         }
+        teamPreviewCache.clear();
         setEmployees(current => current.filter(employee => employee.id !== employeeId));
         setBaselineEmployees(current => current.filter(employee => employee.id !== employeeId));
         setPendingRemoveEmployeeId(null);

@@ -17,10 +17,12 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { setAdminViewingScope, signOut } from "@/app/auth-actions";
 import { BrandLockup } from "@/components/brand-lockup";
+import { teamPreviewCache } from "@/components/team-preview-cache";
 import { beginNavigation, navigationTime, PerformanceRole, useNavigationHistory, WorkspaceMilestone } from "@/components/workspace-performance";
 import { Button, IconButton } from "@/components/ui/button";
 import { Select } from "@/components/ui/field";
 import { deriveInitials } from "@/lib/initials";
+import { teamPreviewAudience, teamReturnHref } from "@/lib/team-schedule-preview";
 import {
   SIDEBAR_COLLAPSE_STORAGE_KEY,
   resolveSidebarCollapseForViewport,
@@ -347,6 +349,7 @@ function StreamedAdminScope({ scopePromise }: { scopePromise: Promise<AdminScope
 
   const filteredBusinessAreas = adminScope.businessAreas.filter((area) => area.siteId === adminScope.activeSiteId);
   function updateScope(siteId: string | null, businessAreaId: string | null) {
+    teamPreviewCache.clear();
     startScopeTransition(async () => {
       const result = await setAdminViewingScope({ siteId, businessAreaId });
       if (result.ok) router.refresh();
@@ -430,6 +433,12 @@ export function WorkspaceShell({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   useNavigationHistory(viewer.role);
+  const audience = teamPreviewAudience(viewer);
+  const fallbackTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    teamPreviewCache.retainOnly(audience);
+    return () => window.clearTimeout(fallbackTimer.current);
+  }, [audience, pathname]);
   /**
    * The sidebar remembers the user's last choice so a page navigation does not
    * feel like the app is fighting their layout preference.
@@ -563,38 +572,49 @@ export function WorkspaceShell({
 
     const isPlainPrimaryClick =
       event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-    const useDocumentNavigation = isMobileSidebarMode || isCollapsed || shouldUseDocumentNavigation(href);
+    if (!isPlainPrimaryClick) return;
+
+    window.clearTimeout(fallbackTimer.current);
     const tap = navigationTime();
     const guard = navigationGuardRef.current;
-
-    if (!guard) {
-      if (isPlainPrimaryClick) beginNavigation(href, "sidebar", useDocumentNavigation, tap);
-      if (useDocumentNavigation && isPlainPrimaryClick) {
-        event.preventDefault();
-        window.location.assign(href);
+    if (guard) {
+      event.preventDefault();
+      try {
+        if (!(await guard(href))) return;
+      } catch (error) {
+        console.error("Workspace navigation guard failed", error);
+        return;
       }
+    }
 
+    // A document load drops the tab's preview. Only opt into client routing
+    // while carrying a Team view away or returning to that exact month.
+    const snapshot = teamPreviewCache.read(audience)?.snapshot;
+    const toSchedule = shouldUseDocumentNavigation(href);
+    const returning = pathname !== "/schedule" ? teamReturnHref(href, snapshot, selectedMonth) : null;
+    const target = returning ?? href;
+    const ordinarilyHard = isMobileSidebarMode || isCollapsed || toSchedule;
+    const preservePreview = toSchedule ? !!returning : pathname === "/schedule" && !!snapshot;
+    const documentLoad = ordinarilyHard && !preservePreview;
+    beginNavigation(target, "sidebar", documentLoad, tap);
+
+    if (documentLoad) {
+      event.preventDefault();
+      window.location.assign(target);
       return;
     }
 
-    event.preventDefault();
-    let canNavigate = false;
-
-    try {
-      canNavigate = await guard(href);
-    } catch (error) {
-      console.error("Workspace navigation guard failed", error);
-      canNavigate = false;
+    if (ordinarilyHard && pathname !== getWorkspaceRoutePath(target)) {
+      // Recover a stuck soft navigation, never restart a streaming board.
+      const from = window.location.href;
+      fallbackTimer.current = window.setTimeout(() => {
+        if (window.location.href === from) window.location.assign(target);
+      }, 12_000);
     }
 
-    if (canNavigate) {
-      if (isPlainPrimaryClick) beginNavigation(href, "sidebar", useDocumentNavigation, tap);
-      if (useDocumentNavigation && isPlainPrimaryClick) {
-        window.location.assign(href);
-        return;
-      }
-
-      router.push(href);
+    if (guard || returning) {
+      event.preventDefault();
+      router.push(target);
     }
   };
 
@@ -668,7 +688,7 @@ export function WorkspaceShell({
               </Suspense>
             ) : null}
 
-            <form action={signOut} className="workspace-session">
+            <form action={signOut} onSubmit={teamPreviewCache.clear} className="workspace-session">
               <div className="workspace-session__identity">
                 {viewerInitials ? (
                   <span className="workspace-session__avatar" aria-hidden="true">

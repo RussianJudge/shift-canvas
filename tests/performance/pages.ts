@@ -37,6 +37,9 @@ function percentile(values: number[], p: number) {
 async function main() {
   const samples = Number(process.env.PERF_RUNS ?? 20);
   const delay = Number(process.env.PERF_FIXTURE_DELAY_MS ?? 0);
+  // Leave session validation fast while exercising a slow streaming Team return.
+  const gridDelay = Number(process.env.PERF_PREVIEW_GRID_DELAY_MS ?? 0);
+  assert(Number.isInteger(gridDelay) && gridDelay >= 0 && gridDelay <= 30000);
   assert(Number.isInteger(samples) && samples > 0 && samples <= 100);
   assert(Number.isFinite(delay) && delay >= 0 && delay <= 500);
   const tables = makeFixtures();
@@ -48,6 +51,7 @@ async function main() {
   let sessionGate: Promise<void> | undefined;
   let optionsGate: Promise<void> | undefined;
   let failSession = false;
+  let failGrid = false;
   let reads = 0;
   const database = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
@@ -62,6 +66,13 @@ async function main() {
       return;
     }
     reads++;
+    if (url.pathname === "/rest/v1/schedule_assignments") {
+      if (failGrid) {
+        res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ message: "fixture grid failure" }));
+        return;
+      }
+      if (preview && gridDelay) await new Promise(resolve => setTimeout(resolve, gridDelay));
+    }
     if (optionsGate && url.pathname === "/rest/v1/sites" && url.searchParams.has("company_id")) {
       await optionsGate;
     }
@@ -280,6 +291,20 @@ async function main() {
     const defaultTeam = await teamPage();
     assert.ok(defaultTeam.includes('class="schedule-switch__trigger-label">601<'), "default to the first visible shift");
     assert.ok(!defaultTeam.includes("All shifts overview"));
+    failGrid = true;
+    try {
+      const failed = await teamPage("&schedule=team1");
+      assert.match(failed, /Could not load the latest schedule/);
+      assert.match(failed, />Retry</);
+      assert.doesNotMatch(failed, /Set builder|Temporary loan|fixture grid failure/);
+    } finally {
+      failGrid = false;
+    }
+    const retried = await teamPage("&schedule=team1");
+    assert.match(retried, /class="schedule-switch__trigger-label">602</);
+    assert.match(retried, /Set builder/);
+    assert.deepEqual(scheduleLoads, ["schedule.team"]);
+    console.log("Team failure stayed read-only and retry loaded one fresh board.");
     const forbidden = await teamPage("&schedule=sub%3Asub1", "worker");
     assert.deepEqual(scheduleLoads, ["schedule.team"]);
     assert.ok(!forbidden.includes("Fixture sub"));
