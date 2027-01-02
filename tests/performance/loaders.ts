@@ -142,6 +142,7 @@ async function main() {
   console.info = () => {};
   try {
     await verifyOvertime();
+    await verifyOvertimeScopes();
   } finally {
     console.info = log;
   }
@@ -259,19 +260,19 @@ async function verifyProfiles() {
 }
 
 async function verifyOvertime() {
-  const board = await budget("overtime", 18, 2, () => data.getOvertimePageData(month, "invalid", worker));
+  const board = await budget("overtime", 11, 2, () => data.getOvertimePageData(month, "invalid", worker));
   const cells = board.snapshot.assignments.filter(row => row.date.startsWith(month));
   assert.equal(cells.length, 2400);
   assert.equal(new Set(cells.map(row => row.employeeId + ":" + row.date)).size, 2400);
   assert.equal(board.snapshot.assignments.length, 2880);
   assert.deepEqual(board.availableMonths, [month]);
-  assert.deepEqual(batches.map(b => b.length), [11, 7]);
+  assert.deepEqual(batches.map(b => b.length), [4, 7]);
   process.env.SCHWIFTY_OVERTIME_MONTHS_RPC = "1";
-  const rpc = await budget("overtime RPC", 16, 2, () => data.getOvertimePageData(month, month, worker));
+  const rpc = await budget("overtime RPC", 9, 2, () => data.getOvertimePageData(month, month, worker));
   process.env.SCHWIFTY_OVERTIME_MONTHS_RPC = "0";
   assert.deepEqual(rpc, board);
-  assert.deepEqual(batches.map(b => b.length), [9, 7]);
-  const manager = await budget("overtime posting window", 18, 2, () =>
+  assert.deepEqual(batches.map(b => b.length), [2, 7]);
+  const manager = await budget("overtime posting window", 11, 2, () =>
     data.getOvertimePageData(month, "2027-12", leader),
   );
   assert.equal(manager.snapshot.month, "2027-12");
@@ -285,7 +286,7 @@ async function verifyOvertime() {
     ...base, employee_id: "emp" + i, schedule_id: "team2", assignment_date: "2026-12-18",
     notes: i === 0 ? "MUT|posting:one" : i === 1 ? "OT|claimant:emp1" : "private note",
   })));
-  const dense = await budget("overtime overflow", 19, 3, () => data.getOvertimePageData(month, month, worker));
+  const dense = await budget("overtime overflow", 12, 3, () => data.getOvertimePageData(month, month, worker));
   const extra = dense.snapshot.assignments.filter(row => row.date === "2026-12-18");
   assert.equal(extra.length, 20);
   assert.equal(extra[0].notes, "MUT|posting:one");
@@ -334,6 +335,53 @@ async function verifyOvertime() {
   await assert.rejects(future(), /Could not load overtime claims/);
   failClaims = false;
   assert.deepEqual((await future()).map(row => row.id), ["a"]);
+}
+
+async function verifyOvertimeScopes() {
+  tables = makeFixtures(0);
+  const extraArea = { business_area_id: "other" };
+  const extraSite = { ...extraArea, site_id: "second" };
+  const foreign = { company_id: "outside" };
+  for (const [key, scope] of Object.entries({ extraArea, extraSite, foreign })) {
+    tables.schedules.push({ ...tables.schedules[0], id: key, ...scope });
+    tables.employees.push({ ...tables.employees[0], id: key, schedule_id: key, ...scope });
+    tables.competencies.push({ ...tables.competencies[0], id: key, ...scope });
+    tables.time_codes ??= [];
+    tables.time_codes.push({ ...tables.competencies[0], id: key, ...scope });
+    tables.sub_schedules.push({ ...tables.sub_schedules[0], id: key, ...scope });
+    // A link to an in-scope row can itself be out of scope.
+    tables.employee_competencies.push({ ...tables.employee_competencies[0], competency_id: key, ...scope });
+    tables.schedule_competencies.push({ ...tables.schedule_competencies[0], competency_id: key, ...scope });
+    tables.sub_schedule_competencies ??= [];
+    tables.sub_schedule_competencies.push({
+      ...tables.schedule_competencies[0], sub_schedule_id: "sub1", competency_id: key, ...scope,
+    });
+  }
+  tables.employees.push({ ...tables.employees[0], id: "archived", is_active: false });
+  const site = { ...admin, activeBusinessAreaId: null };
+  const company = { ...site, activeSiteId: null };
+  for (const viewer of [worker, leader, admin, site, company]) {
+    const { snapshot } = await data.getOvertimePageData(month, month, viewer);
+    const expected = viewer === company ? ["extraArea", "extraSite"] : viewer === site ? ["extraArea"] : [];
+    const extraIds = (ids: string[]) => ids.filter(id => ["extraArea", "extraSite", "foreign", "archived"].includes(id));
+    for (const rows of [snapshot.schedules, snapshot.competencies, snapshot.subSchedules, snapshot.timeCodes,
+      snapshot.schedules.flatMap(team => team.employees)]) {
+      assert.deepEqual(extraIds(rows.map(row => row.id)), expected);
+    }
+    assert.deepEqual(extraIds(snapshot.schedules[0].employees[0].competencyIds), expected);
+    assert.deepEqual(extraIds(snapshot.schedules[0].competencyIds), expected);
+    assert.deepEqual(extraIds(snapshot.subSchedules[0].competencyIds), expected);
+  }
+
+  tables = makeFixtures(0);
+  tables.employees = Array.from({ length: 1001 }, (_, i) => ({ ...tables.employees[0], id: "emp" + i }));
+  tables.employee_competencies.push(
+    { ...tables.employee_competencies[0], employee_id: "emp1000" },
+    { ...tables.employee_competencies[1], employee_id: "emp1000", ...extraArea },
+  );
+  const { snapshot } = await data.getOvertimePageData(month, month, worker);
+  assert.equal(snapshot.schedules[0].employees.length, 1001);
+  assert.deepEqual(snapshot.schedules[0].employees[1000].competencyIds, ["comp0"]);
 }
 
 async function verifyMutuals() {

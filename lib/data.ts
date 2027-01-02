@@ -669,7 +669,7 @@ function mapTimeCodes(rows: TimeCodeRow[]) {
   }));
 }
 
-function mapSubSchedules(rows: SubScheduleRow[], subScheduleCompetencyRows: SubScheduleCompetencyRow[]) {
+function mapSubSchedules(rows: SubScheduleRow[], subScheduleCompetencyRows: Pick<SubScheduleCompetencyRow, "sub_schedule_id" | "competency_id">[]) {
   const competencyIdsBySubSchedule = subScheduleCompetencyRows.reduce<Record<string, string[]>>((map, row) => {
     map[row.sub_schedule_id] ??= [];
     map[row.sub_schedule_id].push(row.competency_id);
@@ -717,7 +717,7 @@ function mapSubScheduleMembers(rows: SubScheduleMemberRow[]) {
 /** Joins employees with their competency links and groups them by shift/schedule. */
 function buildEmployeesBySchedule(
   employeeRows: EmployeeRow[],
-  employeeCompetencyRows: EmployeeCompetencyRow[],
+  employeeCompetencyRows: Pick<EmployeeCompetencyRow, "employee_id" | "competency_id">[],
 ) {
   const competenciesByEmployee = employeeCompetencyRows.reduce<Record<string, string[]>>((map, row) => {
     map[row.employee_id] ??= [];
@@ -790,7 +790,7 @@ function mapUnassignedEmployees(
 function mapSchedules(
   scheduleRows: ScheduleRow[],
   employeesBySchedule: Record<string, Employee[]>,
-  scheduleCompetencyRows: ScheduleCompetencyRow[],
+  scheduleCompetencyRows: Pick<ScheduleCompetencyRow, "schedule_id" | "competency_id">[],
 ) {
   const competencyIdsBySchedule = scheduleCompetencyRows.reduce<Record<string, string[]>>((map, row) => {
     map[row.schedule_id] ??= [];
@@ -1349,6 +1349,91 @@ export async function getScheduleReferenceSnapshot(
   return loadScheduleReferenceSnapshot(month, JSON.stringify(toScopeCacheKey(session)), optionsKey);
 }
 
+type OvertimeReferences = {
+  employees: (Omit<EmployeeRow, "email"> & { qualifications: { competency_id: string }[] })[];
+  schedules: (ScheduleRow & { links: { competency_id: string }[] })[];
+  sub_schedules: (SubScheduleRow & { links: { competency_id: string }[] })[];
+  competencies: CompetencyRow[];
+  time_codes: TimeCodeRow[];
+};
+
+// One company row, with sibling collections rather than a cartesian join.
+// Scope the embedded links independently: their legacy scope may differ from
+// that of the employee or schedule they point to.
+async function readOvertimeReferences(db: DataClient, session: AppSession) {
+  if (!session.companyId) throw new Error("Overtime scope unavailable.");
+  const endRoster = startStage("roster");
+  const query = db.from("companies").select(`
+    schedules!company_id(
+      id, name, start_date, day_shift_days, night_shift_days, off_days, is_active, company_id, site_id, business_area_id,
+      links:schedule_competencies!schedule_id(competency_id)
+    ),
+    employees!company_id(
+      id, schedule_id, first_name, last_name, role_title, company_id, site_id, business_area_id,
+      qualifications:employee_competencies!employee_id(competency_id)
+    ),
+    competencies!company_id(id, code, label, color_token, required_staff, company_id, site_id, business_area_id),
+    time_codes!company_id(id, code, label, color_token, usage_mode, work_status, company_id, site_id, business_area_id),
+    sub_schedules!company_id(
+      id, name, summary_time_code_id, is_archived, company_id, site_id, business_area_id,
+      links:sub_schedule_competencies!sub_schedule_id(competency_id)
+    )
+  `).eq("id", session.companyId)
+    .eq("employees.is_active", true)
+    .order("name", { referencedTable: "schedules" })
+    .order("last_name", { referencedTable: "employees" })
+    .order("first_name", { referencedTable: "employees" })
+    .order("id", { referencedTable: "employees" })
+    .order("code", { referencedTable: "competencies" })
+    .order("code", { referencedTable: "time_codes" })
+    .order("is_archived", { referencedTable: "sub_schedules" })
+    .order("name", { referencedTable: "sub_schedules" });
+  for (const path of [
+    "schedules", "schedules.links", "employees", "employees.qualifications",
+    "competencies", "time_codes", "sub_schedules", "sub_schedules.links",
+  ]) {
+    applySessionScope(query, session, path + ".");
+  }
+
+  const { data, error } = await query.overrideTypes<OvertimeReferences[], { merge: false }>();
+  const refs = data?.[0];
+  if (error || !refs) throw new Error("Could not load overtime roster.");
+
+  // Embedded arrays have a separate row limit per parent. If the roster
+  // reaches that limit, continue paging it in the same deterministic order.
+  if (refs.employees.length === SUPABASE_PAGE_SIZE) {
+    const page = applySessionScope(db.from("employees").select(`
+      id, schedule_id, first_name, last_name, role_title, company_id, site_id, business_area_id,
+      qualifications:employee_competencies!employee_id(competency_id)
+    `), session).eq("is_active", true).order("last_name").order("first_name").order("id");
+    applySessionScope(page, session, "qualifications.");
+    const rest = await fetchAllRows<OvertimeReferences["employees"][number]>({
+      range: (from, to) => page.range(from + SUPABASE_PAGE_SIZE, to + SUPABASE_PAGE_SIZE),
+    });
+    if (rest.error) throw new Error("Could not load overtime roster.");
+    refs.employees.push(...rest.data);
+  }
+  const employeeRows = refs.employees.map(({ qualifications, ...row }) => ({ ...row, email: null }));
+  const qualifications = refs.employees.flatMap(employee =>
+    employee.qualifications.map(link => ({ employee_id: employee.id, competency_id: link.competency_id })),
+  );
+  const links = refs.schedules.flatMap(team =>
+    team.links.map(link => ({ schedule_id: team.id, competency_id: link.competency_id })),
+  );
+  const subLinks = refs.sub_schedules.flatMap(team =>
+    team.links.map(link => ({ sub_schedule_id: team.id, competency_id: link.competency_id })),
+  );
+  const schedules = mapSchedules(refs.schedules, buildEmployeesBySchedule(employeeRows, qualifications), links);
+  endRoster?.();
+  return [
+    { schedules, employeeRows, unassignedEmployees: [] as Employee[], errors: [] },
+    { data: refs.competencies, error: null },
+    { data: refs.time_codes, error: null },
+    { data: refs.sub_schedules, error: null },
+    { data: subLinks, error: null },
+  ] as const;
+}
+
 async function runScheduleReferenceSnapshot(
   monthInput: string | Promise<string>,
   session: AppSession | null,
@@ -1391,15 +1476,8 @@ async function runScheduleReferenceSnapshot(
   // that does not depend on the resolved employee list or data window. Running
   // them together means these reads no longer wait on the reference round-trip.
   const endReferences = startStage("references");
-  const [
-    scheduleReference,
-    competenciesResult,
-    timeCodesResult,
-    subSchedulesResult,
-    subScheduleCompetenciesResult,
-    earlyManualPostings,
-    month,
-  ] = await Promise.all([
+  const forOvertime = assignmentWindow === "all-schedule-sets";
+  const references = forOvertime && session ? readOvertimeReferences(supabase, session) : Promise.all([
     getScopedSchedulesWithEmployees(session, {
       includeEmployeeCompetencies,
     }),
@@ -1433,9 +1511,14 @@ async function runScheduleReferenceSnapshot(
           session,
         )
       : Promise.resolve({ data: [], error: null }),
+  ]);
+  const [referenceResults, earlyManualPostings, month] = await Promise.all([
+    references,
     includeManualOvertimePostings && typeof monthInput === "string" ? readManualPostings(monthInput) : null,
     monthInput,
   ]);
+  const [scheduleReference, competenciesResult, timeCodesResult, subSchedulesResult, subScheduleCompetenciesResult] =
+    referenceResults;
 
   endReferences?.();
   const completedMonths =
@@ -1472,7 +1555,6 @@ async function runScheduleReferenceSnapshot(
           : assignmentWindow === "all-schedule-sets"
             ? getSetAwareDateBounds(month, scheduleReference.schedules)
             : getMonthBounds(month);
-  const forOvertime = assignmentWindow === "all-schedule-sets";
   // A posting on the first can require a prior-night warning even when no
   // regular worked set spans the month boundary.
   const monthStart = forOvertime && windowStart === `${month}-01` ? offsetDate(windowStart, -1) : windowStart;

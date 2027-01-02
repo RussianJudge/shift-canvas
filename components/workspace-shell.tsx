@@ -91,20 +91,11 @@ type NavLinkProps = {
   activeHref: string;
   label: string;
   icon: React.ReactNode;
-  isFinePointer: boolean;
+  canPrefetch: boolean;
   onNavigate: (event: MouseEvent<HTMLAnchorElement>, href: string) => void;
 };
 
-/**
- * next/link's shipped .d.ts resolves to the legacy Pages Router props and
- * doesn't know about this App Router-only prop, even though it exists in the
- * packaged runtime (next/dist/client/app-dir/link.js) and that router's own
- * link.d.ts. Spreading a separately-typed object sidesteps TypeScript's
- * excess-property check, which only fires on object literals.
- */
-function dynamicHoverProps(isFinePointer: boolean): { unstable_dynamicOnHover?: boolean } {
-  return isFinePointer ? { unstable_dynamicOnHover: true } : {};
-}
+const prefetchedRoutes = new Set<string>();
 
 /** Small presentational wrapper so nav link semantics stay consistent everywhere. */
 function NavLink({
@@ -112,21 +103,49 @@ function NavLink({
   activeHref,
   label,
   icon,
-  isFinePointer,
+  canPrefetch,
   onNavigate,
 }: NavLinkProps) {
   const pathname = usePathname();
   const isActive = isWorkspaceRouteActive(pathname, activeHref);
+  const router = useRouter();
+  const timer = useRef<number | null>(null);
+
+  const cancel = useCallback(() => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+  }, []);
+  useEffect(() => cancel, [cancel, href, canPrefetch, isActive]);
+
+  // Default Link prefetch warms every visible item. Only warm a deliberate
+  // desktop destination, and only when the click can reuse the router cache.
+  function warmRoute() {
+    if (!canPrefetch || isActive || shouldUseDocumentNavigation(href) ||
+        prefetchedRoutes.has(href) || timer.current !== null ||
+        !window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      if (prefetchedRoutes.has(href)) return;
+      prefetchedRoutes.add(href);
+      router.prefetch(href);
+    }, 200);
+  }
 
   return (
     <Link
       href={href}
-      prefetch={isFinePointer ? undefined : false}
-      {...dynamicHoverProps(isFinePointer)}
+      prefetch={false}
+      onMouseEnter={warmRoute}
+      onMouseLeave={cancel}
+      onFocus={warmRoute}
+      onBlur={cancel}
       className={`workspace-nav-link ${isActive ? "workspace-nav-link--active" : ""}`}
       title={label}
       aria-current={isActive ? "page" : undefined}
-      onClick={(event) => onNavigate(event, href)}
+      onClick={(event) => {
+        cancel();
+        onNavigate(event, href);
+      }}
     >
       <span className="workspace-nav-icon">{icon}</span>
       <strong>{label}</strong>
@@ -270,7 +289,6 @@ function NotificationsIcon() {
 /** Responsive shell with a collapsible toolbar and role-scoped nav. */
 type NotificationsNavLinkProps = {
   pathname: string;
-  isFinePointer: boolean;
   onNavigate: (event: React.MouseEvent<HTMLAnchorElement>, href: string) => void;
 };
 
@@ -284,15 +302,13 @@ type NotificationsNavLinkProps = {
 function NotificationsNavLink({
   unreadCount,
   pathname,
-  isFinePointer,
   onNavigate,
 }: NotificationsNavLinkProps & { unreadCount: number }) {
   return (
     <div className="workspace-nav-notifications">
       <Link
         href="/notifications"
-        prefetch={isFinePointer ? undefined : false}
-        {...dynamicHoverProps(isFinePointer)}
+        prefetch={false}
         className={`workspace-nav-link ${pathname === "/notifications" ? "workspace-nav-link--active" : ""}`}
         title="Notifications"
         aria-current={pathname === "/notifications" ? "page" : undefined}
@@ -420,23 +436,12 @@ export function WorkspaceShell({
    */
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileSidebarMode, setIsMobileSidebarMode] = useState(false);
-  /**
-   * Touch devices bypass client-side routing entirely (see
-   * useDocumentNavigation below), so hover-driven prefetch only ever matters
-   * on a fine-pointer device. Detected in an effect, not at render, so the
-   * server-rendered markup and the first client render match.
-   */
-  const [isFinePointer, setIsFinePointer] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   /** null until the first viewport measurement, so mount counts as a change. */
   const wasMobileSidebarModeRef = useRef<boolean | null>(null);
   const navigationGuardRef = useRef<WorkspaceNavigationGuard | null>(null);
   const setNavigationGuard = useCallback<WorkspaceNavigationGuardSetter>((guard) => {
     navigationGuardRef.current = guard;
-  }, []);
-
-  useEffect(() => {
-    setIsFinePointer(window.matchMedia("(hover: hover) and (pointer: fine)").matches);
   }, []);
 
   useEffect(() => {
@@ -595,7 +600,6 @@ export function WorkspaceShell({
 
   const notificationsLinkProps = {
     pathname,
-    isFinePointer,
     onNavigate: handleNavLinkNavigate,
   };
   const notificationsNavItem = (
@@ -649,7 +653,7 @@ export function WorkspaceShell({
                   activeHref={item.href}
                   label={item.label}
                   icon={item.icon}
-                  isFinePointer={isFinePointer}
+                  canPrefetch={!isCollapsed && !isMobileSidebarMode}
                   onNavigate={handleNavLinkNavigate}
                 />
               );

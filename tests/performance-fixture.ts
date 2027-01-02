@@ -83,12 +83,15 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
   let rows = tables[table] ?? [];
   const embedded = (alias: string, row: Row) => {
     for (const [key, value] of params) {
-      if (key.startsWith(alias + ".") && "eq." + row[key.slice(alias.length + 1)] !== value) return false;
+      if (!key.startsWith(alias + ".")) continue;
+      const field = key.slice(alias.length + 1);
+      if (field !== "order" && !field.includes(".") && "eq." + row[field] !== value) return false;
     }
     return true;
   };
   for (const [key, condition] of params) {
     if (["select", "order", "offset", "limit"].includes(key)) continue;
+    if (table === "companies" && key.includes(".")) continue;
     if (key.startsWith("shift.") || key.startsWith("employee.") || key.startsWith("qualifications.") || key.startsWith("sub.")) continue;
     const dot = condition.indexOf(".");
     const value = condition.slice(dot + 1);
@@ -122,7 +125,32 @@ export function fixtureRead(tables: ReturnType<typeof makeFixtures>, url: URL) {
   const offset = Number(params.get("offset") ?? 0);
   const select = params.get("select") ?? "";
   let results: object[] = rows;
-  if (table === "profiles" && select.includes("employee:employees!employee_id!inner(")) {
+  const withQualifications = (employee: Row, path: string) => ({
+    ...employee,
+    qualifications: tables.employee_competencies.filter(q =>
+      q.employee_id === employee.id && embedded(path, q)),
+  });
+  if (table === "companies" && select.includes("employees!company_id(")) {
+    results = rows.map(company => {
+      const children = (name: string) => (tables[name] ?? [])
+        .filter(row => row.company_id === company.id && embedded(name, row)).slice(0, 1000);
+      return {
+        employees: children("employees").map(row => withQualifications(row, "employees.qualifications")),
+        competencies: children("competencies"),
+        time_codes: children("time_codes"),
+        schedules: children("schedules").map(team => ({
+          ...team, links: tables.schedule_competencies.filter(link =>
+            link.schedule_id === team.id && embedded("schedules.links", link)),
+        })),
+        sub_schedules: children("sub_schedules").map(team => ({
+          ...team, links: (tables.sub_schedule_competencies ?? []).filter(link =>
+            link.sub_schedule_id === team.id && embedded("sub_schedules.links", link)),
+        })),
+      };
+    });
+  } else if (table === "employees" && select.includes("qualifications:employee_competencies!employee_id(")) {
+    results = rows.map(row => withQualifications(row, "qualifications"));
+  } else if (table === "profiles" && select.includes("employee:employees!employee_id!inner(")) {
     results = rows.filter(row => tables.employees.some(e => e.id === row.employee_id && embedded("employee", e)));
   } else if (table === "profiles" && select.includes("employee:employees!employee_id(")) {
     results = rows.map(row => {
